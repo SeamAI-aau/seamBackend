@@ -56,3 +56,9 @@ Thumbs.db
 test-output
 
 /generated/prisma
+
+# scratch files
+*.bak
+tmp-*
+/t.ts
+*.tsbuildinfo
