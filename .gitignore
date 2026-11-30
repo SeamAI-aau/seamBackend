@@ -10,6 +10,10 @@ node_modules
 
 # environment variables
 .env
+.env.*
+!.env.render.example
+*(1).env
+seamBackend*.env
 
 # IDEs and editors
 /.idea
@@ -45,3 +49,12 @@ Thumbs.db
 .nx/workspace-data
 .cursor/rules/nx-rules.mdc
 .github/instructions/nx.instructions.md
+
+# logs, test output, build info, scratch files
+*.log
+test-output
+*.tsbuildinfo
+*.bak
+tmp-*
+/generated/prisma
+.nx/
