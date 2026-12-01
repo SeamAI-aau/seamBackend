@@ -136,12 +136,33 @@ describe('JiraIssueService', () => {
       expect(ax.post).not.toHaveBeenCalled();
     });
 
-    it('maps API failure', async () => {
+    it('maps 403 to FORBIDDEN', async () => {
       const s = setup();
       ax.post.mockRejectedValue(axiosErr(403, { errorMessages: ['nope'] }));
       const e = await catchErr(s.svc.transitionIssue('p', 'k', '1', 'u'));
-      expect(e.getStatus()).toBe(400);
+      expect(e.getStatus()).toBe(403);
+      expect(e.errorCode).toBe('FORBIDDEN');
       expect(e.message).toBe('nope');
+    });
+
+    it('maps 401 to UNAUTHORIZED telling the user to reconnect Jira', async () => {
+      const s = setup();
+      ax.post.mockRejectedValue(axiosErr(401, { errorMessages: ['expired'] }));
+      const e = await catchErr(s.svc.transitionIssue('p', 'k', '1', 'u'));
+      expect(e.getStatus()).toBe(401);
+      expect(e.errorCode).toBe('UNAUTHORIZED');
+      expect(e.message).toMatch(/reconnect Jira/i);
+    });
+
+    it('maps 400 to VALIDATION_ERROR and 5xx to 502', async () => {
+      const s = setup();
+      ax.post.mockRejectedValueOnce(axiosErr(400, { errorMessages: ['bad'] }));
+      const e400 = await catchErr(s.svc.transitionIssue('p', 'k', '1', 'u'));
+      expect(e400.getStatus()).toBe(400);
+      expect(e400.errorCode).toBe('VALIDATION_ERROR');
+      ax.post.mockRejectedValueOnce(axiosErr(503, {}));
+      const e503 = await catchErr(s.svc.transitionIssue('p', 'k', '1', 'u'));
+      expect(e503.getStatus()).toBe(502);
     });
   });
 

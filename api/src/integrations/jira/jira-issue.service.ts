@@ -336,7 +336,18 @@ export class JiraIssueService {
       if (status === 404) {
         return new AppException(ErrorCode.NOT_FOUND, message, 404);
       }
-      if (status === 400 || status === 403) {
+      if (status === 401) {
+        // Do not forward Jira's message: the token is expired/revoked, the user must reconnect.
+        return new AppException(
+          ErrorCode.UNAUTHORIZED,
+          'Jira authorization expired or was revoked. Please reconnect Jira and try again.',
+          401,
+        );
+      }
+      if (status === 403) {
+        return new AppException(ErrorCode.FORBIDDEN, message, 403);
+      }
+      if (status === 400) {
         return new AppException(ErrorCode.VALIDATION_ERROR, message, 400);
       }
       return new AppException(ErrorCode.VALIDATION_ERROR, message, status >= 500 ? 502 : 400);

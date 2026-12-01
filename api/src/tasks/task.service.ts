@@ -179,17 +179,7 @@ export class TaskService {
           if (body.title?.trim()) updateData.title = body.title.trim();
           if (body.description !== undefined) updateData.description = body.description;
         }
-        if (Object.keys(updateData).length > 0) {
-          await this.prisma.task.update({
-            where: { id: taskId },
-            data: updateData,
-          });
-        }
-        const taskAfterDraft = await this.prisma.task.findUnique({
-          where: { id: taskId },
-          select: { title: true },
-        });
-        const effectiveTitle = (updateData.title ?? taskAfterDraft?.title ?? task.title)?.trim();
+        const effectiveTitle = (updateData.title ?? task.title)?.trim();
         if (!effectiveTitle) {
           throw new AppException(
             ErrorCode.VALIDATION_ERROR,
@@ -197,14 +187,22 @@ export class TaskService {
             400,
           );
         }
-        if (body.jiraTransitionId?.trim() && !task.jiraIssueKey) {
-          await this.prisma.task.update({
-            where: { id: taskId },
-            data: { jiraProposalTransitionId: body.jiraTransitionId.trim() },
-          });
-        }
 
-        const approvedTask = await this.taskRepo.updateStatus(taskId, TaskStatus.APPROVED);
+        // Single atomic write: draft fields, Jira transition proposal and status change land together
+        // (previously three separate updates that could leave a half-applied draft on failure).
+        const approveData: {
+          title?: string;
+          description?: string | null;
+          jiraProposalTransitionId?: string;
+          status: TaskStatus;
+        } = { ...updateData, status: TaskStatus.APPROVED };
+        if (body.jiraTransitionId?.trim() && !task.jiraIssueKey) {
+          approveData.jiraProposalTransitionId = body.jiraTransitionId.trim();
+        }
+        const approvedTask = await this.prisma.task.update({
+          where: { id: taskId },
+          data: approveData,
+        });
         const finalTask = await this.taskRepo.findByIdWithProject(taskId);
         const projectId = getTaskProjectId(task);
         this.realtime.emitToProject(projectId, 'task.updated', {
@@ -216,10 +214,18 @@ export class TaskService {
         });
         if (!approvedTask.jiraIssueKey) {
           try {
-            const jobId = await this.jiraSyncQueue.enqueue(task.id);
-            this.logger.log(
-              `[jira-sync] approve enqueue ok taskId=${task.id} projectId=${projectId} jobId=${jobId}`,
-            );
+            if (process.env.DISABLE_QUEUES === 'true') {
+              // Local/dev fallback: run inline when BullMQ is disabled (same as retryJiraSync).
+              this.logger.log(
+                `[jira-sync] approve inline taskId=${task.id} projectId=${projectId} (DISABLE_QUEUES=true)`,
+              );
+              await this.jiraSyncService.syncTaskToJira(task.id);
+            } else {
+              const jobId = await this.jiraSyncQueue.enqueue(task.id);
+              this.logger.log(
+                `[jira-sync] approve enqueue ok taskId=${task.id} projectId=${projectId} jobId=${jobId}`,
+              );
+            }
           } catch (err) {
             const msg =
               err instanceof Error
@@ -403,7 +409,7 @@ export class TaskService {
     }
 
     if (task.jiraIssueKey) {
-      throw new AppException(ErrorCode.VALIDATION_ERROR, 'Task already synced to Jira', 409);
+      throw new AppException(ErrorCode.CONFLICT, 'Task already synced to Jira', 409);
     }
     if (task.status !== TaskStatus.APPROVED) {
       throw new AppException(

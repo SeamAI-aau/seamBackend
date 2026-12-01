@@ -124,6 +124,10 @@ export class MeetingProcessingService {
       'Worker tasks payloads (normalized)'
     );
     const projectId = await this.persistTranscriptAndTasks(meetingId, payload, normalizedTasks);
+    if (!projectId) {
+      this.logger.warn({ meetingId }, 'Meeting no longer exists; skipping transcript persistence');
+      return;
+    }
     this.logger.log({ meetingId }, 'Transcript and tasks saved');
 
     const unassignedTaskCount = normalizedTasks.filter((t) => !t.assigneeId).length;
@@ -271,8 +275,8 @@ export class MeetingProcessingService {
       jiraProposalTransitionId: string | null;
       jiraProposalTargetStatus: string | null;
     }>,
-  ): Promise<string> {
-    let projectId = '';
+  ): Promise<string | null> {
+    let projectId: string | null = null;
     await this.prisma.$transaction(async (tx) => {
       const meeting = await tx.meeting.findUnique({
         where: { id: meetingId },
@@ -424,9 +428,17 @@ export class MeetingProcessingService {
       jiraProposalTransitionId: string | null;
       jiraProposalTargetStatus: string | null;
     }> = [];
-    const assigneeDirectory = projectId
-      ? await this.loadAssigneeDirectory(projectId)
-      : [];
+    let assigneeDirectory: AssigneeDirectoryEntry[] = [];
+    if (projectId) {
+      try {
+        assigneeDirectory = await this.loadAssigneeDirectory(projectId);
+      } catch (err) {
+        this.logger.warn(
+          { projectId, err },
+          'Failed to load project members for assignee resolution; tasks will be left unassigned',
+        );
+      }
+    }
 
     for (const task of tasks) {
       if (!task || typeof task !== 'object') continue;
@@ -574,10 +586,10 @@ export class MeetingProcessingService {
       .filter((item) => item.length > 0);
   }
 
-  private isUuid(value?: string): boolean {
-    if (!value) return false;
+  private isUuid(value?: unknown): boolean {
+    if (typeof value !== 'string' || !value) return false;
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      value.trim(),
+      (value as string).trim(),
     );
   }
 

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { USER_REPOSITORY } from './user.token';
 import type { IUserRepository } from './user.repository';
 import { AppException } from '../common/errors/app.exception';
@@ -19,6 +19,8 @@ import { ProjectService } from '../project/project.service';
 
 @Injectable()
 export class UserService {
+  private readonly logger = new Logger(UserService.name);
+
   constructor(
     @Inject(USER_REPOSITORY)
     private readonly userRepo: IUserRepository,
@@ -223,12 +225,22 @@ export class UserService {
       throw new AppException(ErrorCode.VALIDATION_ERROR, 'New owner must be an active member of the project', 400);
     }
 
+    const oldOwner = await this.userRepo.findById(userId);
+    if (!oldOwner) {
+      throw new AppException(ErrorCode.UNAUTHORIZED, 'User not found', 401);
+    }
+
+    // The new owner is represented by Project.ownerId, so their member row is removed;
+    // the old owner stays on as an ACTIVE member so they do not lose access.
     await this.prisma.$transaction([
       this.prisma.project.update({
         where: { id: projectId },
         data: { ownerId: newOwnerUserId },
       }),
       this.prisma.projectMember.delete({ where: { id: newOwnerMembership.id } }),
+      this.prisma.projectMember.create({
+        data: { projectId, userId, email: oldOwner.email, status: 'ACTIVE' },
+      }),
     ]);
 
     return { message: `Ownership of "${project.name}" transferred successfully` };
@@ -295,33 +307,28 @@ export class UserService {
       );
     }
 
-    if (user.avatarPublicId) {
-      try {
-        await this.cloudinaryService.deleteByPublicId(user.avatarPublicId, 'image');
-      } catch { /* non-fatal */ }
-    }
-    if (user.voiceSamplePublicId) {
-      try {
-        await this.cloudinaryService.deleteByPublicId(user.voiceSamplePublicId);
-      } catch { /* non-fatal */ }
-    }
-
     const meetingsToReassign = await this.prisma.meeting.findMany({
       where: { createdById: userId },
       select: { id: true, projectId: true },
     });
 
+    const projectIds = [...new Set(meetingsToReassign.map((m) => m.projectId))];
+    const projects = projectIds.length
+      ? await this.prisma.project.findMany({
+          where: { id: { in: projectIds } },
+          select: { id: true, ownerId: true },
+        })
+      : [];
+    const ownerByProject = new Map(projects.map((p) => [p.id, p.ownerId]));
+
     const reassignOps = [];
     for (const meeting of meetingsToReassign) {
-      const project = await this.prisma.project.findUnique({
-        where: { id: meeting.projectId },
-        select: { ownerId: true },
-      });
-      if (project) {
+      const ownerId = ownerByProject.get(meeting.projectId);
+      if (ownerId) {
         reassignOps.push(
           this.prisma.meeting.update({
             where: { id: meeting.id },
-            data: { createdById: project.ownerId },
+            data: { createdById: ownerId },
           }),
         );
       }
@@ -335,6 +342,18 @@ export class UserService {
       this.prisma.task.updateMany({ where: { assigneeId: userId }, data: { assigneeId: null } }),
       this.prisma.user.delete({ where: { id: userId } }),
     ]);
+
+    // Best-effort asset cleanup after the DB commit; never fail the request.
+    const assets: Array<[string, 'image' | 'video' | undefined]> = [];
+    if (user.avatarPublicId) assets.push([user.avatarPublicId, 'image']);
+    if (user.voiceSamplePublicId) assets.push([user.voiceSamplePublicId, undefined]);
+    for (const [publicId, type] of assets) {
+      try {
+        await this.cloudinaryService.deleteByPublicId(publicId, type);
+      } catch (err) {
+        this.logger.warn({ publicId, err }, 'Failed to delete Cloudinary asset after account deletion');
+      }
+    }
 
     return { message: 'Account deleted successfully' };
   }

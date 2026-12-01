@@ -565,7 +565,11 @@ describe('ProjectService', () => {
         organization: null,
       });
       s.repo.findById.mockResolvedValue({ id: 'p1', ownerId: 'o1', githubRepoUrl: 'https://github.com' });
-      expect((await s.svc.getProjectConfig('p1', 'u')).integrations.github.organization).toBe('');
+      expect((await s.svc.getProjectConfig('p1', 'u')).integrations.github).toEqual({
+        repoUrl: null,
+        repoName: null,
+        organization: null,
+      });
     });
   });
 
@@ -732,6 +736,8 @@ describe('ProjectService', () => {
       s.prisma.transcriptBlocker.findMany.mockResolvedValue([
         { id: 't1', createdAt: new Date('2025-02-01'), message: 'm2', category: 'C', meeting: { id: 'm', title: 'x' } },
       ]);
+      s.prisma.blocker.count.mockResolvedValue(1);
+      s.prisma.transcriptBlocker.count.mockResolvedValue(1);
     };
     it('returns personal KPIs and blockers sorted newest first', async () => {
       const s = setup();
@@ -741,7 +747,7 @@ describe('ProjectService', () => {
       expect(res.blockers.total).toBe(2);
       expect(res.blockers.items.map((b) => b.id)).toEqual(['t1', 'g1']);
       expect(res.blockers.items[0]).toMatchObject({ source: 'transcript', category: 'C' });
-      expect(res.myTasks).toEqual({ items: [{ id: 't1' }], total: 4 });
+      expect(res.myTasks).toEqual({ items: [{ id: 't1' }], total: 4, page: 1, limit: 10 });
       expect(s.prisma.task.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { projectId: 'p1', assigneeId: 'u1' }, take: 10 }),
       );
@@ -765,6 +771,30 @@ describe('ProjectService', () => {
         where: { createdAt: { gte: new Date('2025-01-01'), lte: new Date('2025-03-01') } },
       });
       expect(s.prisma.meeting.findMany.mock.calls[0][0].take).toBe(4);
+    });
+    it('honours recentTasksPage / recentMeetingsPage / blockersPage', async () => {
+      const s = setup();
+      wire(s);
+      s.prisma.blocker.count.mockResolvedValue(30);
+      s.prisma.transcriptBlocker.count.mockResolvedValue(25);
+      const res = await s.svc.getDeveloperDashboard('p1', 'u1', {
+        recentTasksPage: 3,
+        recentTasksLimit: 5,
+        recentMeetingsPage: 2,
+        recentMeetingsLimit: 4,
+        blockersPage: 2,
+        blockersLimit: 1,
+      } as never);
+      expect(s.prisma.task.findMany.mock.calls[0][0]).toMatchObject({ skip: 10, take: 5 });
+      expect(s.prisma.meeting.findMany.mock.calls[0][0]).toMatchObject({ skip: 4, take: 4 });
+      // each source supplies skip + limit rows so the merged page is correct
+      expect(s.prisma.blocker.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 2 }));
+      expect(s.prisma.transcriptBlocker.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 2 }));
+      // merged order is t1 (newest), g1: page 2 of size 1 is g1
+      expect(res.blockers.items.map((b) => b.id)).toEqual(['g1']);
+      expect(res.blockers).toMatchObject({ total: 55, page: 2, limit: 1 });
+      expect(res.myTasks).toMatchObject({ page: 3, limit: 5 });
+      expect(res.recentMeetings).toMatchObject({ page: 2, limit: 4 });
     });
     it('supports a single-sided date filter', async () => {
       const s = setup();

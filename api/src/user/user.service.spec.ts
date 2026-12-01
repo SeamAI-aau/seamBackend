@@ -254,6 +254,14 @@ describe('UserService', () => {
       await expectApp(s.svc.transferOwnership('u1', 'p', 'u2'), 400);
       expect(s.prisma.$transaction).not.toHaveBeenCalled();
     });
+    it('401 when the old owner record cannot be loaded', async () => {
+      const s = setup();
+      s.prisma.project.findUnique.mockResolvedValue({ id: 'p', ownerId: 'u1', name: 'P' });
+      s.prisma.projectMember.findFirst.mockResolvedValue({ id: 'm1' });
+      s.userRepo.findById.mockResolvedValue(null);
+      await expectApp(s.svc.transferOwnership('u1', 'p', 'u2'), 401);
+      expect(s.prisma.$transaction).not.toHaveBeenCalled();
+    });
     it('transfers atomically', async () => {
       const s = setup();
       s.prisma.project.findUnique.mockResolvedValue({ id: 'p', ownerId: 'u1', name: 'P' });
@@ -261,6 +269,11 @@ describe('UserService', () => {
       const res = await s.svc.transferOwnership('u1', 'p', 'u2');
       expect(s.prisma.project.update).toHaveBeenCalledWith({ where: { id: 'p' }, data: { ownerId: 'u2' } });
       expect(s.prisma.projectMember.delete).toHaveBeenCalledWith({ where: { id: 'm1' } });
+      // old owner stays on as an ACTIVE member inside the same transaction
+      expect(s.prisma.projectMember.create).toHaveBeenCalledWith({
+        data: { projectId: 'p', userId: 'u1', email: 'a@b.com', status: 'ACTIVE' },
+      });
+      expect(s.prisma.$transaction.mock.calls[0][0]).toHaveLength(3);
       expect(s.prisma.$transaction).toHaveBeenCalled();
       expect(res.message).toContain('"P"');
     });
@@ -317,16 +330,53 @@ describe('UserService', () => {
         { id: 'm1', projectId: 'p1' },
         { id: 'm2', projectId: 'gone' },
       ]);
-      s.prisma.project.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
-        Promise.resolve(where.id === 'p1' ? { ownerId: 'owner' } : null),
-      );
+      s.prisma.project.findMany
+        .mockResolvedValueOnce([]) // owned projects
+        .mockResolvedValueOnce([{ id: 'p1', ownerId: 'owner' }]); // batched meeting projects
       const res = await s.svc.deleteAccount('u1', 'pw');
       expect(res.message).toBe('Account deleted successfully');
       expect(s.cloudinary.deleteByPublicId).toHaveBeenCalledTimes(2);
+      expect(s.prisma.project.findUnique).not.toHaveBeenCalled();
+      expect(s.prisma.project.findMany).toHaveBeenCalledTimes(2);
+      expect(s.prisma.project.findMany).toHaveBeenLastCalledWith({
+        where: { id: { in: ['p1', 'gone'] } },
+        select: { id: true, ownerId: true },
+      });
       expect(s.prisma.meeting.update).toHaveBeenCalledTimes(1);
       expect(s.prisma.meeting.update).toHaveBeenCalledWith({ where: { id: 'm1' }, data: { createdById: 'owner' } });
       expect(s.prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } });
       expect(s.prisma.$transaction).toHaveBeenCalled();
+    });
+    it('deletes Cloudinary assets only after the DB transaction commits', async () => {
+      const s = setup();
+      bcrypt.compare.mockResolvedValue(true);
+      s.userRepo.findById.mockResolvedValue({ ...baseUser, avatarPublicId: 'a', voiceSamplePublicId: 'v' });
+      s.prisma.project.findMany.mockResolvedValue([]);
+      s.prisma.projectMember.findMany.mockResolvedValue([]);
+      s.prisma.meeting.findMany.mockResolvedValue([]);
+      const order: string[] = [];
+      s.prisma.$transaction.mockImplementation(async () => {
+        order.push('tx');
+        return [];
+      });
+      s.cloudinary.deleteByPublicId.mockImplementation(async () => {
+        order.push('cloud');
+      });
+      await s.svc.deleteAccount('u1', 'pw');
+      expect(order).toEqual(['tx', 'cloud', 'cloud']);
+      expect(s.cloudinary.deleteByPublicId).toHaveBeenCalledWith('a', 'image');
+      expect(s.cloudinary.deleteByPublicId).toHaveBeenCalledWith('v', undefined);
+    });
+    it('does not delete Cloudinary assets when the DB transaction fails', async () => {
+      const s = setup();
+      bcrypt.compare.mockResolvedValue(true);
+      s.userRepo.findById.mockResolvedValue({ ...baseUser, avatarPublicId: 'a', voiceSamplePublicId: 'v' });
+      s.prisma.project.findMany.mockResolvedValue([]);
+      s.prisma.projectMember.findMany.mockResolvedValue([]);
+      s.prisma.meeting.findMany.mockResolvedValue([]);
+      s.prisma.$transaction.mockRejectedValue(new Error('db'));
+      await expect(s.svc.deleteAccount('u1', 'pw')).rejects.toThrow('db');
+      expect(s.cloudinary.deleteByPublicId).not.toHaveBeenCalled();
     });
     it('deletes simple account with no assets', async () => {
       const s = setup();

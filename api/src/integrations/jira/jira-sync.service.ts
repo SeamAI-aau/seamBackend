@@ -98,7 +98,7 @@ export class JiraSyncService {
       task.jiraProposalIssueKey?.trim()
     ) {
       this.logger.log(
-        `[jira-sync] sync transition taskId=${taskId} issueKey=${task.jiraProposalIssueKey.trim()}`,
+        `[jira-sync] sync transition taskId=${taskId} issueKey=${task.jiraProposalIssueKey.trim().toUpperCase()}`,
       );
       await this.syncApprovedTransition(taskId, projectId, ownerId, task);
       return;

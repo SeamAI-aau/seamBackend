@@ -31,8 +31,12 @@ function parseGithubRepoUrl(url: string | null): {
       return { repoUrl: url, repoName: null, organization: null };
     }
     const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
-    const org = parts[0] ?? null;
-    const repo = parts[1] ?? null;
+    const org = parts[0] || null;
+    const repo = parts[1] || null;
+    if (!org) {
+      // e.g. 'https://github.com' — no owner/repo to report.
+      return { repoUrl: null, repoName: null, organization: null };
+    }
     return { repoUrl: url, repoName: repo, organization: org };
   } catch {
     return { repoUrl: url, repoName: null, organization: null };
@@ -806,7 +810,16 @@ export class ProjectService {
 
     const myTasksLimit = filters.recentTasksLimit ?? 10;
     const recentMeetingsLimit = filters.recentMeetingsLimit ?? 10;
+    // Per-page blockers size is capped at 50 even though the DTO allows up to 200,
+    // to keep the dashboard payload small (use the blockers endpoint for larger pages).
     const blockersLimit = Math.min(filters.blockersLimit ?? 20, 50);
+    const myTasksPage = filters.recentTasksPage ?? 1;
+    const recentMeetingsPage = filters.recentMeetingsPage ?? 1;
+    const blockersPage = filters.blockersPage ?? 1;
+    const blockersSkip = (blockersPage - 1) * blockersLimit;
+    // Merged blockers are sorted across two tables, so each source must supply its newest
+    // `skip + limit` rows for the requested merged page to be correct.
+    const blockersFetch = blockersSkip + blockersLimit;
 
     const [
       taskCountsByStatus,
@@ -816,6 +829,8 @@ export class ProjectService {
       recentMeetingsTotal,
       githubBlockers,
       transcriptBlockers,
+      githubBlockersTotal,
+      transcriptBlockersTotal,
       latestMeetingInsights,
     ] = await Promise.all([
       this.prisma.task.groupBy({
@@ -825,6 +840,7 @@ export class ProjectService {
       }),
       this.prisma.task.findMany({
         where: taskWhere,
+        skip: (myTasksPage - 1) * myTasksLimit,
         take: myTasksLimit,
         orderBy: { createdAt: 'desc' },
         include: {
@@ -835,6 +851,7 @@ export class ProjectService {
       this.prisma.task.count({ where: taskWhere }),
       this.prisma.meeting.findMany({
         where: meetingWhere,
+        skip: (recentMeetingsPage - 1) * recentMeetingsLimit,
         take: recentMeetingsLimit,
         orderBy: { createdAt: 'desc' },
         select: {
@@ -851,14 +868,16 @@ export class ProjectService {
         where: { projectId },
         include: { pullRequest: true },
         orderBy: { createdAt: 'desc' },
-        take: blockersLimit,
+        take: blockersFetch,
       }),
       this.prisma.transcriptBlocker.findMany({
         where: { projectId },
         include: { meeting: { select: { id: true, title: true } } },
         orderBy: { createdAt: 'desc' },
-        take: blockersLimit,
+        take: blockersFetch,
       }),
+      this.prisma.blocker.count({ where: { projectId } }),
+      this.prisma.transcriptBlocker.count({ where: { projectId } }),
       this.getLatestMeetingInsights(meetingWhere),
     ]);
 
@@ -894,7 +913,9 @@ export class ProjectService {
         category: b.category,
         meeting: b.meeting,
       })),
-    ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    ]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(blockersSkip, blockersSkip + blockersLimit);
 
     return {
       project: { id: project.id, name: project.name },
@@ -905,14 +926,20 @@ export class ProjectService {
       myTasks: {
         items: myTasks,
         total: myTasksTotal,
+        page: myTasksPage,
+        limit: myTasksLimit,
       },
       recentMeetings: {
         items: recentMeetings,
         total: recentMeetingsTotal,
+        page: recentMeetingsPage,
+        limit: recentMeetingsLimit,
       },
       blockers: {
         items: mergedBlockers,
-        total: mergedBlockers.length,
+        total: githubBlockersTotal + transcriptBlockersTotal,
+        page: blockersPage,
+        limit: blockersLimit,
       },
       latestMeetingInsights,
     };
@@ -1011,7 +1038,10 @@ export class ProjectService {
     return normalized;
   }
 
-  /** Returns unified list of GitHub and transcript blockers for the project. Scrum Master only. */
+  /**
+   * Returns unified list of GitHub and transcript blockers for the project.
+   * Any project member (owner or member) may read: developers need to see blockers too.
+   */
   async getProjectBlockers(projectId: string, userId: string, filters: BlockersFilterDto = {}) {
     const project = await this.projectRepo.findById(projectId);
     if (!project) {
@@ -1074,6 +1104,8 @@ export class ProjectService {
       })),
     ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
+    // Pagination stays in memory on purpose: GitHub and transcript blockers live in different
+    // tables and are merged/sorted by createdAt, so skip/take cannot be pushed to one query.
     const total = merged.length;
     const items = merged.slice(skip, skip + limit);
 

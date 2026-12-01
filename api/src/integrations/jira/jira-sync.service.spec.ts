@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import axios from 'axios';
 import { UnrecoverableError } from 'bullmq';
 import { JiraProposalAction, TaskStatus } from '@prisma/client';
@@ -187,6 +188,15 @@ describe('JiraSyncService', () => {
       expect(s.issueService.transitionIssue).toHaveBeenCalledWith('p1', 'PRJ-5', '31', 'o1');
       expect(s.taskRepo.markAsCreatedInJira).toHaveBeenCalledWith('t1', 'PRJ-5');
       expect(post).not.toHaveBeenCalled();
+    });
+
+    it('logs the normalised (uppercase) proposal issue key', async () => {
+      const s = setup();
+      const spy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      s.taskRepo.findByIdWithProject.mockResolvedValue(transitionTask());
+      await s.svc.syncTaskToJira('t1');
+      expect(spy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('issueKey=PRJ-5');
+      spy.mockRestore();
     });
 
     it('falls through to create when TRANSITION has a blank issue key', async () => {

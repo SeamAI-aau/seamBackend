@@ -221,21 +221,20 @@ describe('TaskService', () => {
       it('applies the final draft, stores transition id, enqueues Jira, notifies owner', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask());
-        s.prisma.task.findUnique.mockResolvedValue({ title: 'New' });
-        s.taskRepo.updateStatus.mockResolvedValue({
+        s.prisma.task.update.mockResolvedValue({
           id: 't1', title: 'New', status: 'APPROVED', assigneeId: 'dev1', jiraIssueKey: null,
         });
         const res = await s.svc.updateTaskOutcome(
           't1', 'dev1',
           approve({ title: '  New  ', description: null, jiraTransitionId: ' 31 ' }),
         );
-        expect(s.prisma.task.update).toHaveBeenNthCalledWith(1, {
-          where: { id: 't1' }, data: { title: 'New', description: null },
+        // Draft, transition id and status land in one atomic write.
+        expect(s.prisma.task.update).toHaveBeenCalledTimes(1);
+        expect(s.prisma.task.update).toHaveBeenCalledWith({
+          where: { id: 't1' },
+          data: { title: 'New', description: null, jiraProposalTransitionId: '31', status: 'APPROVED' },
         });
-        expect(s.prisma.task.update).toHaveBeenNthCalledWith(2, {
-          where: { id: 't1' }, data: { jiraProposalTransitionId: '31' },
-        });
-        expect(s.taskRepo.updateStatus).toHaveBeenCalledWith('t1', 'APPROVED');
+        expect(s.taskRepo.updateStatus).not.toHaveBeenCalled();
         expect(s.jiraSyncQueue.enqueue).toHaveBeenCalledWith('t1');
         expect(s.realtime.emitToProject).toHaveBeenCalledWith('p1', 'task.updated', expect.objectContaining({ status: 'APPROVED' }));
         expect(s.activityLog.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'task.approved' }));
@@ -243,26 +242,24 @@ describe('TaskService', () => {
         expect(res).toEqual(expect.objectContaining({ id: 't1' }));
       });
 
-      it('returns approvedTask when reload yields null and skips updates without draft', async () => {
+      it('returns approvedTask when reload yields null and writes status only without draft', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject
           .mockResolvedValueOnce(mkTask())
           .mockResolvedValueOnce(null);
-        s.prisma.task.findUnique.mockResolvedValue(null); // falls back to task.title
         const approved = { id: 't1', title: 'Title', status: 'APPROVED', assigneeId: null, jiraIssueKey: null, updatedAt: new Date() };
-        s.taskRepo.updateStatus.mockResolvedValue(approved);
+        s.prisma.task.update.mockResolvedValue(approved);
         const res = await s.svc.updateTaskOutcome('t1', 'dev1', approve());
-        expect(s.prisma.task.update).not.toHaveBeenCalled();
+        expect(s.prisma.task.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { status: 'APPROVED' } });
         expect(res).toBe(approved);
       });
 
       it('does not touch the draft or transition id when already synced to Jira, and skips enqueue', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask({ jiraIssueKey: 'K-1', project: { ownerId: 'dev1' } }));
-        s.prisma.task.findUnique.mockResolvedValue({ title: 'Title' });
-        s.taskRepo.updateStatus.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: 'K-1' });
+        s.prisma.task.update.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: 'K-1' });
         await s.svc.updateTaskOutcome('t1', 'dev1', approve({ title: 'X', description: 'Y', jiraTransitionId: '5' }));
-        expect(s.prisma.task.update).not.toHaveBeenCalled();
+        expect(s.prisma.task.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { status: 'APPROVED' } });
         expect(s.jiraSyncQueue.enqueue).not.toHaveBeenCalled();
         expect(s.notification.notify).not.toHaveBeenCalled(); // owner is the actor
       });
@@ -270,29 +267,38 @@ describe('TaskService', () => {
       it('only applies description when title is blank', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask({ project: { ownerId: null } }));
-        s.prisma.task.findUnique.mockResolvedValue({ title: 'Title' });
-        s.taskRepo.updateStatus.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: null });
+        s.prisma.task.update.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: null });
         await s.svc.updateTaskOutcome('t1', 'dev1', approve({ title: '   ', description: 'desc', jiraTransitionId: '  ' }));
         expect(s.prisma.task.update).toHaveBeenCalledTimes(1);
-        expect(s.prisma.task.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { description: 'desc' } });
+        expect(s.prisma.task.update).toHaveBeenCalledWith({
+          where: { id: 't1' }, data: { description: 'desc', status: 'APPROVED' },
+        });
         expect(s.notification.notify).not.toHaveBeenCalled();
       });
 
       it('requires an effective title', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask({ title: '  ' }));
-        s.prisma.task.findUnique.mockResolvedValue({ title: ' ' });
         await expect(s.svc.updateTaskOutcome('t1', 'dev1', approve())).rejects.toMatchObject({
           errorCode: 'VALIDATION_ERROR',
         });
-        expect(s.taskRepo.updateStatus).not.toHaveBeenCalled();
+        expect(s.prisma.task.update).not.toHaveBeenCalled();
+      });
+
+      it('runs Jira sync inline when DISABLE_QUEUES=true', async () => {
+        const s = setup();
+        process.env.DISABLE_QUEUES = 'true';
+        s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask());
+        s.prisma.task.update.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: null });
+        await s.svc.updateTaskOutcome('t1', 'dev1', approve());
+        expect(s.jiraSyncService.syncTaskToJira).toHaveBeenCalledWith('t1');
+        expect(s.jiraSyncQueue.enqueue).not.toHaveBeenCalled();
       });
 
       it('records the sync error when enqueue fails (Error and non-Error) and still succeeds', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask());
-        s.prisma.task.findUnique.mockResolvedValue({ title: 'Title' });
-        s.taskRepo.updateStatus.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: null });
+        s.prisma.task.update.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: null });
         s.jiraSyncQueue.enqueue.mockRejectedValueOnce(new Error('redis'));
         await s.svc.updateTaskOutcome('t1', 'dev1', approve());
         expect(s.taskRepo.setJiraSyncLastError).toHaveBeenCalledWith('t1', 'Failed to enqueue Jira sync: redis');
@@ -304,8 +310,7 @@ describe('TaskService', () => {
       it('logs failures of activity log and owner notification', async () => {
         const s = setup();
         s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask());
-        s.prisma.task.findUnique.mockResolvedValue({ title: 'Title' });
-        s.taskRepo.updateStatus.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: 'K' });
+        s.prisma.task.update.mockResolvedValue({ id: 't1', title: 'Title', status: 'APPROVED', jiraIssueKey: 'K' });
         s.activityLog.log.mockRejectedValueOnce(new Error('a')).mockRejectedValueOnce('a2');
         s.notification.notify.mockRejectedValueOnce(new Error('n')).mockRejectedValueOnce('n2');
         await s.svc.updateTaskOutcome('t1', 'dev1', approve());
@@ -441,7 +446,7 @@ describe('TaskService', () => {
     it('409s when already synced', async () => {
       const s = setup();
       s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask({ status: 'APPROVED', jiraIssueKey: 'K' }));
-      await expect(s.svc.retryJiraSync('t1', SM)).rejects.toMatchObject({ status: 409 });
+      await expect(s.svc.retryJiraSync('t1', SM)).rejects.toMatchObject({ status: 409, errorCode: 'CONFLICT' });
     });
 
     it('requires APPROVED status', async () => {
@@ -551,10 +556,21 @@ describe('TaskService', () => {
       expect(s.notification.notify).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u2', type: 'task_assigned' }));
     });
 
-    it('currently rejects direct reassignment while SENT_TO_DEVELOPER (state machine has no self-transition)', async () => {
+    it('allows direct reassignment while SENT_TO_DEVELOPER', async () => {
       const s = setup();
       s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask());
-      await expect(s.svc.reassignTask('t1', DEV, 'u2')).rejects.toMatchObject({ errorCode: 'INVALID_STATE' });
+      s.taskRepo.updateAssigneeAndStatus.mockResolvedValue({ id: 't1', status: 'SENT_TO_DEVELOPER', assigneeId: 'u2' });
+      const res = await s.svc.reassignTask('t1', DEV, 'u2');
+      expect(res.assigneeId).toBe('u2');
+      expect(s.taskRepo.updateAssigneeAndStatus).toHaveBeenCalledWith('t1', 'u2', 'SENT_TO_DEVELOPER');
+    });
+
+    it('still rejects assigning from APPROVED / REJECTED / SYNCED', async () => {
+      for (const status of ['APPROVED', 'REJECTED', 'SYNCED']) {
+        const s = setup();
+        s.taskRepo.findByIdWithProject.mockResolvedValue(mkTask({ status }));
+        await expect(s.svc.reassignTask('t1', SM, 'u2')).rejects.toMatchObject({ errorCode: 'INVALID_STATE' });
+      }
     });
 
     it('logs assign side-effect failures', async () => {

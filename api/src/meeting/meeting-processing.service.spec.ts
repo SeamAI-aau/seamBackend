@@ -174,13 +174,19 @@ describe('MeetingProcessingService', () => {
       expect(s.tx.transcriptBlocker.createMany).not.toHaveBeenCalled();
     });
 
-    it('returns early from transaction when meeting disappears; no notifications', async () => {
+    it('skips cleanly when meeting disappears inside the transaction; no notifications', async () => {
       const s = setup();
       s.tx.meeting.findUnique.mockResolvedValue(null);
       s.prisma.task.findMany.mockResolvedValue([]);
-      await s.svc.handleWorkerResult('m1', ok({ tasks: [{ title: 'T' }] }));
+      await expect(
+        s.svc.handleWorkerResult('m1', ok({ tasks: [{ title: 'T' }] })),
+      ).resolves.toBeUndefined();
       expect(s.tx.transcript.create).not.toHaveBeenCalled();
-      expect(s.prisma.project.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: '' } }));
+      expect(s.prisma.project.findUnique).not.toHaveBeenCalled();
+      expect(s.logger.warn).toHaveBeenCalledWith(
+        { meetingId: 'm1' },
+        expect.stringContaining('no longer exists'),
+      );
     });
   });
 
@@ -312,10 +318,31 @@ describe('MeetingProcessingService', () => {
       );
     });
 
-    it('propagates member directory lookup failures (loaded outside the try/catch)', async () => {
+    it('leaves tasks unassigned (and warns) when member directory lookup fails', async () => {
       const s = setup();
       s.projectRepo.findMembersByProject.mockRejectedValue(new Error('db'));
-      await expect(s.svc.handleWorkerResult('m1', ok({ tasks: [{ title: 'T', assignee: 'x' }] }))).rejects.toThrow('db');
+      await s.svc.handleWorkerResult('m1', ok({ tasks: [{ title: 'T', assignee: 'x' }] }));
+      const rows = s.tx.task.createMany.mock.calls[0][0].data;
+      expect(rows[0].assigneeId).toBeNull();
+      expect(s.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: expect.any(String) }),
+        expect.stringContaining('Failed to load project members'),
+      );
+    });
+
+    it('does not throw on non-string assignee / assigneeId values', async () => {
+      const s = setup();
+      await s.svc.handleWorkerResult(
+        'm1',
+        ok({
+          tasks: [
+            { title: 'A', assignee: 123, assigneeId: { x: 1 } },
+            { title: 'B', assignee: ['u'], assigneeId: 42 },
+          ],
+        } as never),
+      );
+      const rows = s.tx.task.createMany.mock.calls[0][0].data;
+      expect(rows.map((r: { assigneeId: string | null }) => r.assigneeId)).toEqual([null, null]);
     });
 
     it('drops assignee who cannot be assigned tasks', async () => {
