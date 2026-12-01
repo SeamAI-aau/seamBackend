@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, MinLength } from 'class-validator';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 
 export class LinkJiraProjectDto {
   @ApiProperty({
@@ -9,5 +9,6 @@ export class LinkJiraProjectDto {
   })
   @IsString()
   @MinLength(1, { message: 'projectKey is required' })
+  @MaxLength(64)
   projectKey!: string;
 }

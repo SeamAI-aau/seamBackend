@@ -31,11 +31,15 @@ describe('notification DTOs', () => {
     it.each([
       ['true', true],
       [true, true],
-      ['false', true], // @Type(() => Boolean): any non-empty string is truthy (see report)
-      ['', false],
+      ['false', false],
+      [false, false],
     ])('unreadOnly %j -> %s', async (v, expected) => {
-      expect((await check(NotificationQueryDto, { unreadOnly: v })).obj.unreadOnly).toBe(expected);
+      const r = await check(NotificationQueryDto, { unreadOnly: v });
+      expect(r.obj.unreadOnly).toBe(expected);
+      expect(r.props).toHaveLength(0);
     });
+    it.each([[''], ['yes'], ['0'], ['1'], [1], [0]])('unreadOnly %j is rejected', async (v) =>
+      expect(await valid(NotificationQueryDto, { unreadOnly: v })).toBe(false));
     it.each([
       [{ projectId: 'x' }, false],
       [{ taskId: 'x' }, false],
@@ -45,7 +49,12 @@ describe('notification DTOs', () => {
       [{ page: 'abc' }, false],
       [{ limit: '0' }, false],
       [{ limit: '101' }, false],
-      [{ page: '1.5' }, true], // no @IsInt (see report)
+      [{ page: '1.5' }, false],
+      [{ limit: '1.5' }, false],
+      [{ limit: '100' }, true],
+      [{ type: 'x'.repeat(64) }, true],
+      [{ type: 'x'.repeat(65) }, false],
+      [{ type: 5 }, false],
       [{ foo: 1 }, false],
     ])('%j -> valid=%s', async (p, ok) => expect(await valid(NotificationQueryDto, p)).toBe(ok));
   });

@@ -121,4 +121,41 @@ describe('meeting DTOs', () => {
       [{ status: 'failed', other: 1 }, 'other'],
     ])('rejects %j', async (p, prop) => expect((await check(WorkerResultBodyDto, p)).props).toContain(prop));
   });
+
+  describe('Worker length caps and confidence bounds', () => {
+    it.each([
+      [WorkerNewTaskBodyDto, {}, 'title', 255],
+      [WorkerNewTaskBodyDto, {}, 'description', 10000],
+      [WorkerNewTaskBodyDto, {}, 'task_id', 64],
+      [WorkerNewTaskBodyDto, {}, 'jiraProposalTransitionId', 64],
+      [WorkerTransitionedTaskBodyDto, trans, 'title', 255],
+      [WorkerTransitionedTaskBodyDto, trans, 'description', 10000],
+      [WorkerTransitionedTaskBodyDto, trans, 'priority', 64],
+      [WorkerBlockerBodyDto, { description: 'd' }, 'description', 10000],
+      [WorkerBlockerBodyDto, { description: 'd' }, 'blocker_id', 64],
+      [WorkerSummaryBodyDto, { summary: 's' }, 'summary', 10000],
+      [WorkerSummaryBodyDto, { summary: 's' }, 'main_topic', 255],
+    ] as const)('%p field %s max %d', async (cls, base, field, max) => {
+      const c = cls as Ctor<object>;
+      expect((await check(c, { ...base, [field]: 'x'.repeat(max) })).props).not.toContain(field);
+      expect((await check(c, { ...base, [field]: 'x'.repeat(max + 1) })).props).toContain(field);
+    });
+
+    it('caps array string items and result-level strings', async () => {
+      expect((await check(WorkerSummaryBodyDto, { summary: 's', key_decisions: ['x'.repeat(10001)] })).props).toContain('key_decisions');
+      expect((await check(WorkerResultBodyDto, { status: 'success', transcript: 't', insights: ['x'.repeat(10001)] })).props).toContain('insights');
+      expect((await check(WorkerResultBodyDto, { status: 'success', transcript: 't'.repeat(2000001) })).props).toContain('transcript');
+      expect((await check(WorkerResultBodyDto, { status: 'failed', error: 'e'.repeat(10001) })).props).toContain('error');
+    });
+
+    it.each([
+      [WorkerNewTaskBodyDto, {}],
+      [WorkerTransitionedTaskBodyDto, trans],
+      [WorkerBlockerBodyDto, { description: 'd' }],
+    ] as const)('%p confidence must be within [0,1]', async (cls, base) => {
+      const c = cls as Ctor<object>;
+      for (const ok of [0, 1, '0.5']) expect((await check(c, { ...base, confidence: ok })).props).not.toContain('confidence');
+      for (const bad of [-0.01, 1.01, '2', -1]) expect((await check(c, { ...base, confidence: bad })).props).toContain('confidence');
+    });
+  });
 });

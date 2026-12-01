@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 export class GitHubAvailableReposQueryDto {
   @ApiPropertyOptional({
@@ -10,6 +10,7 @@ export class GitHubAvailableReposQueryDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
+  @MaxLength(200)
   query?: string;
 
   @ApiPropertyOptional({

@@ -1,5 +1,5 @@
 import {
-  BadRequestException,
+  UnauthorizedException,
   Controller,
   Post,
   Param,
@@ -12,6 +12,8 @@ import { ConfigService } from '@nestjs/config';
 import { timingSafeSecretEqual } from '../common/utils/timing-safe-secret.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { TaskStatus } from '@prisma/client';
+import { CiFailureBlockerDto } from './dto/ci-failure-blocker.dto';
+import { TaskInactivityBlockerDto } from './dto/task-inactivity-blocker.dto';
 
 const WORKER_SECRET_HEADER = 'x-worker-secret';
 
@@ -27,7 +29,7 @@ export class InternalProjectBlockersController {
   @HttpCode(200)
   async createCiFailureBlocker(
     @Param('id') projectId: string,
-    @Body() body: { message: string },
+    @Body() body: CiFailureBlockerDto,
     @Headers(WORKER_SECRET_HEADER) secret: string | undefined,
   ): Promise<{ message: string }> {
     this.ensureSecret(secret);
@@ -37,10 +39,6 @@ export class InternalProjectBlockersController {
     });
     if (!project) {
       throw new NotFoundException('Project not found');
-    }
-
-    if (!body?.message || body.message.trim().length === 0) {
-      throw new BadRequestException('message is required');
     }
 
     await this.prisma.transcriptBlocker.create({
@@ -59,7 +57,7 @@ export class InternalProjectBlockersController {
   @HttpCode(200)
   async createTaskInactivityBlockers(
     @Param('id') projectId: string,
-    @Body() body: { daysInactive: number },
+    @Body() body: TaskInactivityBlockerDto,
     @Headers(WORKER_SECRET_HEADER) secret: string | undefined,
   ): Promise<{ created: number }> {
     this.ensureSecret(secret);
@@ -71,10 +69,7 @@ export class InternalProjectBlockersController {
       throw new NotFoundException('Project not found');
     }
 
-    const days = body?.daysInactive;
-    if (!Number.isInteger(days) || days <= 0) {
-      throw new BadRequestException('daysInactive must be a positive integer');
-    }
+    const days = body.daysInactive;
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
@@ -94,31 +89,49 @@ export class InternalProjectBlockersController {
       return { created: 0 };
     }
 
-    await this.prisma.transcriptBlocker.createMany({
-      data: tasks.map((task) => {
-        const assigneeLabel = task.assignee?.name || task.assignee?.email || 'developer';
+    const candidates = [
+      ...new Set(
+        tasks.map((task) => {
+          const assigneeLabel = task.assignee?.name || task.assignee?.email || 'developer';
+          return `Task "${task.title}" assigned to ${assigneeLabel} has been inactive for ${days} days.`;
+        }),
+      ),
+    ];
 
-        return {
-          projectId,
-          meetingId: null,
-          category: 'task_inactivity',
-          message: `Task "${task.title}" assigned to ${assigneeLabel} has been inactive for ${days} days.`,
-        };
-      }),
+    // Deduplicate: transcript blockers have no resolved flag or task id, so an identical
+    // inactivity message for this project means the blocker already exists.
+    const existing = await this.prisma.transcriptBlocker.findMany({
+      where: { projectId, category: 'task_inactivity', message: { in: candidates } },
+      select: { message: true },
+    });
+    const existingMessages = new Set(existing.map((b) => b.message));
+    const messages = candidates.filter((m) => !existingMessages.has(m));
+
+    if (messages.length === 0) {
+      return { created: 0 };
+    }
+
+    await this.prisma.transcriptBlocker.createMany({
+      data: messages.map((message) => ({
+        projectId,
+        meetingId: null,
+        category: 'task_inactivity',
+        message,
+      })),
     });
 
-    return { created: tasks.length };
+    return { created: messages.length };
   }
 
   private ensureSecret(secret: string | undefined): void {
     const expected = this.config.get<string>('WORKER_SECRET');
 
     if (!expected) {
-      throw new BadRequestException('Worker secret not configured');
+      throw new UnauthorizedException('Worker secret not configured');
     }
 
     if (!timingSafeSecretEqual(secret, expected)) {
-      throw new BadRequestException('Invalid worker secret');
+      throw new UnauthorizedException('Invalid worker secret');
     }
   }
 }

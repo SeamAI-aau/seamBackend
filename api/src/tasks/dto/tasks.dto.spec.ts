@@ -96,19 +96,31 @@ describe('tasks DTOs', () => {
   });
 
   describe('UpdateJiraIssueDto', () => {
-    it('has no class-validator decorators, so validate() always fails (forbidUnknownValues) - see report', async () => {
-      const r = await check(UpdateJiraIssueDto, { summary: 's', priorityName: 'High', assigneeAccountId: null });
-      expect(r.obj).toBeInstanceOf(UpdateJiraIssueDto);
-      expect(r.obj.summary).toBe('s');
-      expect(r.props).toHaveLength(1);
-      expect(await valid(UpdateJiraIssueDto, {})).toBe(false);
-    });
+    it.each([
+      [{}, true],
+      [{ summary: 's', priorityName: 'High', assigneeAccountId: '557058:abc' }, true],
+      [{ assigneeAccountId: null }, true],
+      [{ summary: 's'.repeat(255) }, true],
+      [{ summary: 's'.repeat(256) }, false],
+      [{ priorityName: 'p'.repeat(100) }, true],
+      [{ priorityName: 'p'.repeat(101) }, false],
+      [{ assigneeAccountId: 'a'.repeat(128) }, true],
+      [{ assigneeAccountId: 'a'.repeat(129) }, false],
+      [{ summary: 1 }, false],
+      [{ priorityName: 1 }, false],
+      [{ assigneeAccountId: 1 }, false],
+      [{ x: 1 }, false],
+    ])('%j -> valid=%s', async (p, ok) => expect(await valid(UpdateJiraIssueDto, p)).toBe(ok));
   });
 
   describe('UpdateTaskDraftDto', () => {
     it.each([
-      [{}, true],
+      [{}, false],
+      [{ title: 'T' }, true],
+      [{ description: 'D' }, true],
       [{ title: 'T', description: 'D' }, true],
+      [{ description: 'd'.repeat(5000) }, true],
+      [{ description: 'd'.repeat(5001) }, false],
       [{ title: 't'.repeat(255) }, true],
       [{ title: 't'.repeat(256) }, false],
       [{ title: 1 }, false],
@@ -121,7 +133,13 @@ describe('tasks DTOs', () => {
     it.each(TASK_OUTCOME_STATUS.map((s) => [s]))('accepts status %s', async (s) =>
       expect(await valid(UpdateTaskOutcomeDto, { status: s })).toBe(true));
     it.each([
-      [{}, true],
+      [{}, false],
+      [{ status: 'APPROVED' }, true],
+      [{ jiraTransitionId: '21' }, true],
+      [{ jiraTransitionId: '1'.repeat(64) }, true],
+      [{ jiraTransitionId: '1'.repeat(65) }, false],
+      [{ description: 'd'.repeat(5000) }, true],
+      [{ description: 'd'.repeat(5001) }, false],
       [{ status: 'PENDING' }, false],
       [{ status: 'approved' }, false],
       [{ title: 't'.repeat(255), description: 'd', jiraTransitionId: '21' }, true],

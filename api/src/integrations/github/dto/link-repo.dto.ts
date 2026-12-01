@@ -1,5 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsUrl, Matches } from 'class-validator';
+import { IsString, IsUrl, Matches, MaxLength } from 'class-validator';
+
+export const GITHUB_REPO_URL_PATTERN = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/?$/i;
+export const GITHUB_REPO_URL_MESSAGE =
+  'Must be a valid GitHub repository URL (e.g. https://github.com/owner/repo)';
 
 export class LinkRepoDto {
   @ApiProperty({
@@ -9,8 +13,7 @@ export class LinkRepoDto {
   })
   @IsString()
   @IsUrl()
-  @Matches(/^https?:\/\/github\.com\/[^/]+\/[^/]+\/?$/i, {
-    message: 'Must be a valid GitHub repository URL (e.g. https://github.com/owner/repo)',
-  })
+  @MaxLength(300)
+  @Matches(GITHUB_REPO_URL_PATTERN, { message: GITHUB_REPO_URL_MESSAGE })
   repoUrl!: string;
 }

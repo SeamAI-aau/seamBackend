@@ -20,6 +20,8 @@ import { UserService } from './user.service';
 import type { CurrentUserType } from '../auth/types/current-user.type';
 import { UserResponseDto } from './dto/user-response.dto';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
+import { TransferOwnershipDto } from './dto/transfer-ownership.dto';
+import { DeleteAccountDto } from './dto/delete-account.dto';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import {
   ApiTags,
@@ -354,7 +356,7 @@ export class UserController {
   @ApiBadRequestResponse({ description: 'New owner must be an active member.' })
   transferOwnership(
     @CurrentUser() user: CurrentUserType,
-    @Body() body: { projectId: string; newOwnerUserId: string },
+    @Body() body: TransferOwnershipDto,
   ) {
     return this.userService.transferOwnership(user.userId, body.projectId, body.newOwnerUserId);
   }
@@ -376,7 +378,7 @@ export class UserController {
   @ApiBadRequestResponse({ description: 'Must transfer/leave all projects first.' })
   deleteAccount(
     @CurrentUser() user: CurrentUserType,
-    @Body() body: { password: string },
+    @Body() body: DeleteAccountDto,
   ) {
     return this.userService.deleteAccount(user.userId, body.password);
   }

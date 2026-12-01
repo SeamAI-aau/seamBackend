@@ -9,6 +9,9 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
+  MaxLength,
+  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -109,16 +112,19 @@ export class WorkerNewTaskBodyDto {
   @ApiPropertyOptional({ example: 'Ship OAuth refresh fix', description: 'Task title shown in the dashboard.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   title?: string;
 
   @ApiPropertyOptional({ description: 'Optional longer description from NLP.' })
   @IsOptional()
   @IsString()
+  @MaxLength(10000)
   description?: string;
 
   @ApiPropertyOptional({ description: 'Assignee name from transcript, when available.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   assignee?: string;
 
   @ApiPropertyOptional({
@@ -132,57 +138,69 @@ export class WorkerNewTaskBodyDto {
   @ApiPropertyOptional({ example: 'High', description: 'Priority from NLP, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   priority?: string;
 
   @ApiPropertyOptional({ example: 0.82, description: 'Confidence score from NLP.' })
   @IsOptional()
   @IsNumber()
   @Type(() => Number)
+  @Min(0)
+  @Max(1)
   confidence?: number;
 
   @ApiPropertyOptional({ description: 'Exact quote from transcript.' })
   @IsOptional()
   @IsString()
+  @MaxLength(10000)
   transcript_reference?: string;
 
   @ApiPropertyOptional({ description: 'Natural language or ISO date deadline, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   deadline?: string;
 
   @ApiPropertyOptional({ description: 'Optional external task id (e.g., Jira key).'})
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   task_id?: string;
 
   @ApiPropertyOptional({ description: 'Optional Jira issue key from the AI engine.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   jiraIssueKey?: string;
 
   @ApiPropertyOptional({ description: 'Optional Jira action hint (create or transition).' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   jiraAction?: string;
 
   @ApiPropertyOptional({ description: 'Current Jira status, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   current_status?: string;
 
   @ApiPropertyOptional({ description: 'Suggested Jira status, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   suggested_status?: string;
 
   @ApiPropertyOptional({ description: 'Proposed Jira transition id.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   jiraProposalTransitionId?: string;
 
   @ApiPropertyOptional({ description: 'Proposed Jira target status.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   jiraProposalTargetStatus?: string;
 }
 
@@ -190,16 +208,19 @@ export class WorkerTransitionedTaskBodyDto {
   @ApiProperty({ example: 'SEAM-10 onboarding updates' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   title!: string;
 
   @ApiProperty({ description: 'Task description or action details.' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(10000)
   description!: string;
 
   @ApiProperty({ description: 'Assignee label from transcript.' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   assignee!: string;
 
   @ApiPropertyOptional({
@@ -213,36 +234,44 @@ export class WorkerTransitionedTaskBodyDto {
   @ApiProperty({ example: 0.9 })
   @IsNumber()
   @Type(() => Number)
+  @Min(0)
+  @Max(1)
   confidence!: number;
 
   @ApiProperty({ description: 'Exact quote from transcript.' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(10000)
   transcript_reference!: string;
 
   @ApiPropertyOptional({ description: 'Natural language or ISO date deadline, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   deadline?: string;
 
   @ApiPropertyOptional({ description: 'External task id (e.g., Jira key).' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   task_id?: string;
 
   @ApiProperty({ example: 'High' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(64)
   priority!: string;
 
   @ApiPropertyOptional({ description: 'Current Jira status, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   current_status?: string;
 
   @ApiPropertyOptional({ description: 'Suggested Jira status, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   suggested_status?: string;
 }
 
@@ -250,42 +279,51 @@ export class WorkerBlockerBodyDto {
   @ApiProperty({ example: 'Blocked on API contract from partner team.' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(10000)
   description!: string;
 
   @ApiPropertyOptional({ description: 'Person affected by the blocker.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   affected_person?: string;
 
   @ApiPropertyOptional({ example: 'High' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   severity?: string;
 
   @ApiPropertyOptional({ example: 0.72 })
   @IsOptional()
   @IsNumber()
   @Type(() => Number)
+  @Min(0)
+  @Max(1)
   confidence?: number;
 
   @ApiPropertyOptional({ description: 'Exact quote from transcript.' })
   @IsOptional()
   @IsString()
+  @MaxLength(10000)
   transcript_reference?: string;
 
   @ApiPropertyOptional({ description: 'Suggested remediation, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(10000)
   suggested_action?: string;
 
   @ApiPropertyOptional({ description: 'Related task id, if provided.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   affected_task_id?: string;
 
   @ApiPropertyOptional({ description: 'Optional blocker id.' })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   blocker_id?: string;
 }
 
@@ -293,22 +331,26 @@ export class WorkerSummaryBodyDto {
   @ApiProperty({ description: 'Overall meeting narrative.' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(10000)
   summary!: string;
 
   @ApiPropertyOptional({ type: [String], description: 'Key decisions captured from the meeting.' })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
+  @MaxLength(10000, { each: true })
   key_decisions?: string[];
 
   @ApiPropertyOptional({ description: 'Dominant emotional tone.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   meeting_sentiment?: string;
 
   @ApiPropertyOptional({ description: 'Primary focus of the session.' })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   main_topic?: string;
 }
 
@@ -326,6 +368,7 @@ export class WorkerResultBodyDto {
   })
   @ValidateIf((o: WorkerResultBodyDto) => o.status === 'success')
   @IsString()
+  @MaxLength(2000000)
   transcript?: string;
 
   @ApiPropertyOptional({
@@ -379,6 +422,7 @@ export class WorkerResultBodyDto {
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
+  @MaxLength(10000, { each: true })
   insights?: string[];
 
   @ApiPropertyOptional({
@@ -388,11 +432,13 @@ export class WorkerResultBodyDto {
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
+  @MaxLength(10000, { each: true })
   suggested_actions?: string[];
 
   @ApiPropertyOptional({ description: 'Human-readable failure reason when status is failed.' })
   @ValidateIf((o: WorkerResultBodyDto) => o.status === 'failed')
   @IsOptional()
   @IsString()
+  @MaxLength(10000)
   error?: string;
 }

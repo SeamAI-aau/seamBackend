@@ -1,4 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { AtLeastOneField } from '../../common/validators/at-least-one-field.validator';
 import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
 
 /** Allowed outcome statuses for the assignee to set on a task. */
@@ -13,6 +14,10 @@ export type TaskOutcomeStatus = (typeof TASK_OUTCOME_STATUS)[number];
  * Only the assigned developer can call. All fields are optional; at least one must be provided.
  */
 export class UpdateTaskOutcomeDto {
+  /** Carrier for the at-least-one-field rule (never set by clients). */
+  @AtLeastOneField(['status', 'title', 'description', 'jiraTransitionId'])
+  readonly _atLeastOne?: undefined;
+
   @ApiPropertyOptional({
     enum: TASK_OUTCOME_STATUS,
     description:
@@ -38,6 +43,7 @@ export class UpdateTaskOutcomeDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(5000)
   description?: string;
 
   @ApiPropertyOptional({
@@ -47,5 +53,6 @@ export class UpdateTaskOutcomeDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   jiraTransitionId?: string;
 }

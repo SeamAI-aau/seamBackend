@@ -1,5 +1,10 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  GITHUB_REPO_URL_MESSAGE,
+  GITHUB_REPO_URL_PATTERN,
+} from '../../integrations/github/dto/link-repo.dto';
+import { Transform } from 'class-transformer';
+import { IsNotEmpty, IsOptional, IsString, IsUrl, Matches, MaxLength } from 'class-validator';
 
 export class UpdateProjectDto {
   @ApiPropertyOptional({
@@ -7,8 +12,10 @@ export class UpdateProjectDto {
     description: 'Project name.',
     maxLength: 100,
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   @MaxLength(100)
   name?: string;
 
@@ -28,6 +35,9 @@ export class UpdateProjectDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(300)
+  @IsUrl()
+  @Matches(GITHUB_REPO_URL_PATTERN, { message: GITHUB_REPO_URL_MESSAGE })
   githubRepoUrl?: string;
 
   @ApiPropertyOptional({

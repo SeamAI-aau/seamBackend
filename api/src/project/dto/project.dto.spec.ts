@@ -47,7 +47,13 @@ describe('project DTOs', () => {
       [{ jiraProjectKey: 'K'.repeat(50) }, true],
       [{ jiraProjectKey: 'K'.repeat(51) }, false],
       [{ githubRepoUrl: 5 }, false],
-      [{ githubRepoUrl: 'not a url' }, true], // no URL validation (see report)
+      [{ githubRepoUrl: 'not a url' }, false],
+      [{ githubRepoUrl: 'https://example.com/a/b' }, false],
+      [{ githubRepoUrl: 'https://github.com/a' }, false],
+      [{ githubRepoUrl: 'https://github.com/a/b/' }, true],
+      [{ githubRepoUrl: 'https://github.com/' + 'a'.repeat(300) + '/b' }, false],
+      [{ name: '' }, false],
+      [{ name: '   ' }, false],
       [{ foo: 1 }, false],
     ])('%j -> valid=%s', async (p, ok) => {
       expect(await valid(UpdateProjectDto, p)).toBe(ok);

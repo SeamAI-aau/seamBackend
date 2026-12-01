@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsDateString, IsUUID, IsInt, Min, Max } from 'class-validator';
+import { IsOptional, IsString, MaxLength, IsDateString, IsUUID, IsInt, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -28,6 +28,7 @@ export class ActivityLogQueryDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   action?: string;
 
   @ApiPropertyOptional({
@@ -36,6 +37,7 @@ export class ActivityLogQueryDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   entityType?: string;
 
   @ApiPropertyOptional({

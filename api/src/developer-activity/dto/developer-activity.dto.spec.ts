@@ -30,7 +30,10 @@ describe('developer-activity DTOs', () => {
       [{ page: '0' }, false],
       [{ limit: '101' }, false],
       [{ limit: '0' }, false],
-      [{ page: '1.5' }, true], // no @IsInt (see report)
+      [{ page: '1.5' }, false],
+      [{ limit: '1.5' }, false],
+      [{ limit: '100' }, true],
+      [{ page: '1' }, true],
       [{ foo: 1 }, false],
     ])('%j -> valid=%s', async (p, ok) => expect(await valid(DeveloperActivityQueryDto, p)).toBe(ok));
   });
