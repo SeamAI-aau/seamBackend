@@ -50,6 +50,27 @@ describe('RealtimeGateway', () => {
     expect(next.mock.calls[0][0].message).toBe('Unauthorized');
   });
 
+  it('falls back to the cookie when authorization is not a Bearer header', () => {
+    jwt.verify.mockReturnValue({ sub: 'u1' });
+    const { next } = run({ headers: { authorization: 'Basic x', cookie: 'accessToken=ck' } });
+    expect(jwt.verify).toHaveBeenCalledWith('ck');
+    expect(next).toHaveBeenCalledWith();
+  });
+
+  it('falls back to bearer header when auth.token is blank, and to cookie when bearer is empty', () => {
+    jwt.verify.mockReturnValue({ sub: 'u1' });
+    run({ auth: { token: '   ' }, headers: { authorization: 'Bearer abc' } });
+    expect(jwt.verify).toHaveBeenLastCalledWith('abc');
+    run({ auth: { token: 5 }, headers: { authorization: 'Bearer    ', cookie: 'accessToken=ck2' } });
+    expect(jwt.verify).toHaveBeenLastCalledWith('ck2');
+  });
+
+  it('prefers auth.token over header and cookie', () => {
+    jwt.verify.mockReturnValue({ sub: 'u1' });
+    run({ auth: { token: 't' }, headers: { authorization: 'Bearer b', cookie: 'accessToken=c' } });
+    expect(jwt.verify).toHaveBeenCalledWith('t');
+  });
+
   it('accepts accessToken cookie (decoded)', () => {
     jwt.verify.mockReturnValue({ sub: 'u1' });
     run({ headers: { cookie: 'a=1; accessToken=x%20y; b=2' } });

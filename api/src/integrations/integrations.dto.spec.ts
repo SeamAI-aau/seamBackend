@@ -39,6 +39,10 @@ describe('integrations DTOs', () => {
         [{}, true],
         [{ query: 'x', perPage: '100', page: '1' }, true],
         [{ query: '' }, false],
+        [{ query: 'q'.repeat(200) }, true],
+        [{ query: 'q'.repeat(201) }, false],
+        [{ query: 'q'.repeat(200) }, true],
+        [{ query: 'q'.repeat(201) }, false],
         [{ query: 1 }, false],
         [{ perPage: '0' }, false],
         [{ perPage: '101' }, false],
@@ -92,12 +96,12 @@ describe('integrations DTOs', () => {
     });
 
     describe('JiraTransitionIssueDto', () => {
-      it.each([[{ transitionId: '21' }, true], [{}, false], [{ transitionId: '' }, false], [{ transitionId: 21 }, false], [{ transitionId: '1', x: 1 }, false]])(
+      it.each([[{ transitionId: '21' }, true], [{ transitionId: '1'.repeat(64) }, true], [{ transitionId: '1'.repeat(65) }, false], [{}, false], [{ transitionId: '' }, false], [{ transitionId: 21 }, false], [{ transitionId: '1', x: 1 }, false]])(
         '%j -> valid=%s', async (p, ok) => expect(await valid(JiraTransitionIssueDto, p)).toBe(ok));
     });
 
     describe('LinkJiraProjectDto', () => {
-      it.each([[{ projectKey: 'PROJ' }, true], [{}, false], [{ projectKey: '' }, false], [{ projectKey: 1 }, false], [{ projectKey: 'P', x: 1 }, false]])(
+      it.each([[{ projectKey: 'PROJ' }, true], [{ projectKey: 'K'.repeat(64) }, true], [{ projectKey: 'K'.repeat(65) }, false], [{}, false], [{ projectKey: '' }, false], [{ projectKey: 1 }, false], [{ projectKey: 'P', x: 1 }, false]])(
         '%j -> valid=%s', async (p, ok) => expect(await valid(LinkJiraProjectDto, p)).toBe(ok));
       it('uses custom message', async () => {
         const errs = await validate(plainToInstance(LinkJiraProjectDto, { projectKey: '' }));

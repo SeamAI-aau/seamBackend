@@ -113,6 +113,9 @@ async function bootstrap() {
     },
   });
 
+  // Lets Nest run OnModuleDestroy hooks (e.g. PrismaService.$disconnect) on SIGTERM/SIGINT.
+  app.enableShutdownHooks();
+
   await app.listen(process.env.PORT || 3000);
 }
 

@@ -75,6 +75,14 @@ describe('CloudinaryService', () => {
       expect(err).toBeInstanceOf(AppException);
       expect(err.getStatus()).toBe(500);
     });
+    it('error message reflects the resource being uploaded', async () => {
+      mockUpload({ error: new Error('boom') });
+      const svc = make();
+      const msg = async (p: Promise<unknown>) => (await rejection(p)).message;
+      expect(await msg(svc.uploadAvatar(file, 'u1'))).toBe('Failed to upload avatar to Cloudinary');
+      expect(await msg(svc.uploadVoiceSample(file, 'u1'))).toBe('Failed to upload voice sample to Cloudinary');
+      expect(await msg(svc.uploadMeetingAudio(file))).toBe('Failed to upload audio to Cloudinary');
+    });
     it('maps upload error and empty result to 500', async () => {
       mockUpload({ error: new Error('boom') });
       const err = await rejection(make().uploadAvatar(file, 'u1'));
@@ -128,9 +136,21 @@ describe('CloudinaryService', () => {
   });
 
   describe('getVoiceSampleStream', () => {
-    const mockGet = (response?: { statusCode?: number }, emitError?: Error) => {
+    type Resp = { statusCode?: number; headers?: Record<string, string>; resume?: jest.Mock };
+    type Req = EventEmitter & { setTimeout: jest.Mock; destroy: jest.Mock };
+    let lastReq: Req;
+    const mkReq = (): Req => {
+      const req = new EventEmitter() as Req;
+      req.setTimeout = jest.fn();
+      req.destroy = jest.fn((err?: Error) => {
+        if (err) req.emit('error', err);
+      });
+      lastReq = req;
+      return req;
+    };
+    const mockGet = (response?: Resp, emitError?: Error) => {
       httpsGet.mockImplementation((_url: string, cb: (r: unknown) => void) => {
-        const req = new EventEmitter();
+        const req = mkReq();
         process.nextTick(() => (emitError ? req.emit('error', emitError) : cb(response)));
         return req;
       });
@@ -141,7 +161,7 @@ describe('CloudinaryService', () => {
       expect(await make().getVoiceSampleStream('https://x')).toBe(response);
     });
     it.each([[404], [undefined]])('rejects 502 on status %s', async (statusCode) => {
-      mockGet({ statusCode });
+      mockGet({ statusCode, resume: jest.fn() });
       const err = await rejection(make().getVoiceSampleStream('https://x'));
       expect(err.getStatus()).toBe(502);
     });
@@ -149,6 +169,46 @@ describe('CloudinaryService', () => {
       mockGet(undefined, new Error('net'));
       const err = await rejection(make().getVoiceSampleStream('https://x'));
       expect(err.getStatus()).toBe(502);
+    });
+    it('sets a 15s request timeout that aborts the request with a 502', async () => {
+      httpsGet.mockImplementation(() => mkReq());
+      const p = rejection(make().getVoiceSampleStream('https://x'));
+      expect(lastReq.setTimeout).toHaveBeenCalledWith(15_000, expect.any(Function));
+      lastReq.setTimeout.mock.calls[0][1]();
+      expect(lastReq.destroy).toHaveBeenCalled();
+      expect((await p).getStatus()).toBe(502);
+    });
+    it('follows redirects (relative and absolute)', async () => {
+      const final = { statusCode: 200 };
+      const responses: Record<string, Resp> = {
+        'https://a/x': { statusCode: 302, headers: { location: '/y' }, resume: jest.fn() },
+        'https://a/y': { statusCode: 301, headers: { location: 'https://b/z' }, resume: jest.fn() },
+        'https://b/z': final,
+      };
+      httpsGet.mockImplementation((url: string, cb: (r: unknown) => void) => {
+        const req = mkReq();
+        process.nextTick(() => cb(responses[url]));
+        return req;
+      });
+      expect(await make().getVoiceSampleStream('https://a/x')).toBe(final);
+      expect(httpsGet.mock.calls.map((c) => c[0])).toEqual(['https://a/x', 'https://a/y', 'https://b/z']);
+    });
+    it('gives up after 3 redirects', async () => {
+      httpsGet.mockImplementation((_url: string, cb: (r: unknown) => void) => {
+        const req = mkReq();
+        process.nextTick(() =>
+          cb({ statusCode: 302, headers: { location: 'https://loop/' }, resume: jest.fn() }),
+        );
+        return req;
+      });
+      const err = await rejection(make().getVoiceSampleStream('https://a/x'));
+      expect(err.getStatus()).toBe(502);
+      expect(httpsGet).toHaveBeenCalledTimes(4);
+    });
+    it('refuses redirects to non-https targets', async () => {
+      mockGet({ statusCode: 302, headers: { location: 'http://evil/' }, resume: jest.fn() });
+      expect((await rejection(make().getVoiceSampleStream('https://a/x'))).getStatus()).toBe(502);
+      expect(httpsGet).toHaveBeenCalledTimes(1);
     });
   });
 

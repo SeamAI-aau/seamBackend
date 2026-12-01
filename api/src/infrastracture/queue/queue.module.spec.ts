@@ -27,6 +27,42 @@ describe('QueueModule', () => {
     expect(Reflect.getMetadata('imports', load())).toEqual([]);
   });
 
+  describe('DISABLE_QUEUES from .env files', () => {
+    const fs = require('fs') as typeof import('fs');
+    const os = require('os') as typeof import('os');
+    const path = require('path') as typeof import('path');
+    const cwd = process.cwd();
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qdis-'));
+      jest.spyOn(process, 'cwd').mockReturnValue(dir);
+      delete process.env.DISABLE_QUEUES;
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+      expect(cwd).toBeDefined();
+    });
+
+    it('honours DISABLE_QUEUES=true from a .env file when not in process env', () => {
+      fs.writeFileSync(path.join(dir, '.env'), 'DISABLE_QUEUES=true\n');
+      expect(Reflect.getMetadata('imports', load())).toEqual([]);
+    });
+
+    it('stays enabled when .env says false or sets nothing', () => {
+      fs.writeFileSync(path.join(dir, '.env'), 'DISABLE_QUEUES=false\n');
+      expect(Reflect.getMetadata('imports', load())).toHaveLength(1);
+      fs.writeFileSync(path.join(dir, '.env'), 'OTHER=1\n');
+      expect(Reflect.getMetadata('imports', load())).toHaveLength(1);
+    });
+
+    it('process env wins over the .env file', () => {
+      fs.writeFileSync(path.join(dir, '.env'), 'DISABLE_QUEUES=true\n');
+      process.env.DISABLE_QUEUES = 'false';
+      expect(Reflect.getMetadata('imports', load())).toHaveLength(1);
+    });
+  });
+
   it('bull connection factory builds redis options from config', () => {
     delete process.env.DISABLE_QUEUES;
     const imports = Reflect.getMetadata('imports', load());

@@ -1,11 +1,11 @@
-import { Injectable, OnModuleInit, INestApplication } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { createPgPoolConfig } from './pg-pool.config';
 
 @Injectable()
-export class PrismaService extends PrismaClient implements OnModuleInit {
+export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   constructor() {
     const pool = new Pool(createPgPoolConfig());
 
@@ -19,12 +19,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
     await this.$connect();
   }
 
-  async enableShutdownHooks(app: INestApplication) {
-    (this.$on as unknown as <T extends string>(event: T, callback: () => Promise<void>) => void)(
-      'beforeExit',
-      async () => {
-        await app.close();
-      },
-    );
+  async onModuleDestroy() {
+    await this.$disconnect();
   }
 }

@@ -15,9 +15,10 @@ import { PrismaGithubRepository } from '../../prisma/repositories/prisma-github.
 import { PrismaModule } from '../../prisma/prisma.module';
 import { ProjectModule } from '../../project/project.module';
 import { QueueModule } from '../../infrastracture/queue/queue.module';
+import { isQueuesDisabled } from '../../infrastracture/queue/queues-disabled';
 import { NotificationModule } from '../../notification/notification.module';
 
-const queuesEnabled = process.env.DISABLE_QUEUES !== 'true';
+const queuesEnabled = !isQueuesDisabled();
 
 @Module({
   imports: [

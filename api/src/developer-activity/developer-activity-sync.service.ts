@@ -99,24 +99,31 @@ export class DeveloperActivitySyncService {
     const sinceIso = since.toISOString();
 
     const commits = await client.getCommits(owner, repo, { since: sinceIso, per_page: 100 });
-    const loginToUserId = await this.getGitHubLoginToUserIdMap(projectId);
+    const { byLogin: loginToUserId, byEmail: emailToUserId } =
+      await this.getGitHubIdentityMaps(projectId);
 
-    // Aggregate commits by (date, user) - store daily counts, not raw commits
-    const dailyCounts = new Map<string, number>();
+    // Aggregate commits by (user, date) - store daily counts, not raw commits.
+    // Attribution: GitHub login first, then the commit author's email vs. member emails.
+    // Keyed by a Map entry (not a delimited string) so user ids may contain any character.
+    const dailyCounts = new Map<string, { userId: string; dateStr: string; count: number }>();
     for (const c of commits) {
-      const authorLogin = (c.author?.login ?? c.commit.author.email)?.toLowerCase();
-      const userId = authorLogin ? loginToUserId.get(authorLogin) : null;
-      if (!userId) continue; // only count mapped developers
+      const login = c.author?.login?.toLowerCase();
+      const email = c.commit.author?.email?.trim().toLowerCase();
+      const matchedUserId =
+        (login ? loginToUserId.get(login) : undefined) ??
+        (email ? emailToUserId.get(email) : undefined);
+      if (!matchedUserId) continue; // only count mapped developers
       const dateStr = new Date(c.commit.author?.date ?? c.commit.committer.date)
         .toISOString()
         .slice(0, 10);
-      const key = `${userId}:${dateStr}`;
-      dailyCounts.set(key, (dailyCounts.get(key) ?? 0) + 1);
+      const key = JSON.stringify([matchedUserId, dateStr]);
+      const entry = dailyCounts.get(key);
+      if (entry) entry.count++;
+      else dailyCounts.set(key, { userId: matchedUserId, dateStr, count: 1 });
     }
 
     let commitsSynced = 0;
-    for (const [key, count] of dailyCounts) {
-      const [uid, dateStr] = key.split(':');
+    for (const { userId: uid, dateStr, count } of dailyCounts.values()) {
       const externalId = `commit_agg:${projectId}:${uid}:${dateStr}`;
       await this.activityRepo.upsert({
         projectId,
@@ -460,36 +467,55 @@ export class DeveloperActivitySyncService {
     }
   }
 
-  private async getGitHubLoginToUserIdMap(projectId: string): Promise<Map<string, string>> {
+  private async getGitHubIdentityMaps(
+    projectId: string,
+  ): Promise<{ byLogin: Map<string, string>; byEmail: Map<string, string> }> {
     const members = await this.prisma.projectMember.findMany({
       where: { projectId, status: 'ACTIVE', userId: { not: null } },
       include: {
         user: {
-          select: { id: true, githubUsername: true, githubAccount: { select: { username: true } } },
+          select: {
+            id: true,
+            email: true,
+            githubUsername: true,
+            githubAccount: { select: { username: true } },
+          },
         },
       },
     });
-    const map = new Map<string, string>();
+    const byLogin = new Map<string, string>();
+    const byEmail = new Map<string, string>();
+    const add = (
+      u: {
+        id: string;
+        email?: string | null;
+        githubUsername?: string | null;
+        githubAccount?: { username?: string | null } | null;
+      },
+    ) => {
+      const login = (u.githubUsername ?? u.githubAccount?.username)?.toLowerCase();
+      if (login) byLogin.set(login, u.id);
+      const email = u.email?.trim().toLowerCase();
+      if (email) byEmail.set(email, u.id);
+    };
     for (const m of members) {
-      if (!m.user) continue;
-      const login = (m.user.githubUsername ?? m.user.githubAccount?.username)?.toLowerCase();
-      if (login) map.set(login, m.user.id);
+      if (m.user) add(m.user);
     }
     const owner = await this.prisma.project.findUnique({
       where: { id: projectId },
       select: {
         owner: {
-          select: { id: true, githubUsername: true, githubAccount: { select: { username: true } } },
+          select: {
+            id: true,
+            email: true,
+            githubUsername: true,
+            githubAccount: { select: { username: true } },
+          },
         },
       },
     });
-    if (owner?.owner) {
-      const login = (
-        owner.owner.githubUsername ?? owner.owner.githubAccount?.username
-      )?.toLowerCase();
-      if (login) map.set(login, owner.owner.id);
-    }
-    return map;
+    if (owner?.owner) add(owner.owner);
+    return { byLogin, byEmail };
   }
 
   private async getJiraAccountIdToUserIdMap(projectId: string): Promise<Map<string, string>> {

@@ -1,11 +1,13 @@
 const connect = jest.fn();
 const on = jest.fn();
+const disconnect = jest.fn();
 const ctorArgs: unknown[] = [];
 
 jest.mock('@prisma/client', () => ({
   PrismaClient: class {
     $connect = connect;
     $on = on;
+    $disconnect = disconnect;
     constructor(opts: unknown) {
       ctorArgs.push(opts);
     }
@@ -40,11 +42,13 @@ describe('PrismaService', () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
-  it('closes the app on beforeExit', async () => {
-    const app = { close: jest.fn().mockResolvedValue(undefined) };
-    await new PrismaService().enableShutdownHooks(app as never);
-    expect(on).toHaveBeenCalledWith('beforeExit', expect.any(Function));
-    await on.mock.calls[0][1]();
-    expect(app.close).toHaveBeenCalled();
+  it('disconnects on module destroy', async () => {
+    await new PrismaService().onModuleDestroy();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not use the unsupported beforeExit hook', () => {
+    expect((PrismaService.prototype as any).enableShutdownHooks).toBeUndefined();
+    expect(on).not.toHaveBeenCalled();
   });
 });

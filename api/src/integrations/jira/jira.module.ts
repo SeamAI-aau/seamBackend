@@ -15,9 +15,10 @@ import { PrismaJiraRepository } from '../../prisma/repositories/prisma-jira.repo
 import { PrismaModule } from '../../prisma/prisma.module';
 import { TaskModule } from '../../tasks/task.module';
 import { QueueModule } from '../../infrastracture/queue/queue.module';
+import { isQueuesDisabled } from '../../infrastracture/queue/queues-disabled';
 import { ProjectModule } from '../../project/project.module';
 
-const queuesEnabled = process.env.DISABLE_QUEUES !== 'true';
+const queuesEnabled = !isQueuesDisabled();
 
 @Module({
   imports: [

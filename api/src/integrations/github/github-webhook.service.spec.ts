@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import {
+  BadRequestException,
   InternalServerErrorException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -19,6 +20,7 @@ describe('GithubWebhookService', () => {
     const projectRepo = {
       findProjectIdsByGithubRepoFullName: jest.fn().mockResolvedValue(['p1', 'p2']),
     };
+    const syncService = { syncPullRequests: jest.fn().mockResolvedValue({ synced: 1 }) };
     const configService = { get: jest.fn((k: string) => config[k]) };
     const { prisma } = createMockPrisma();
     prisma.githubWebhookDelivery.findUnique.mockResolvedValue(null);
@@ -28,8 +30,9 @@ describe('GithubWebhookService', () => {
       prisma as never,
       queue as never,
       projectRepo as never,
+      syncService as never,
     );
-    return { svc, queue, projectRepo, prisma };
+    return { svc, queue, projectRepo, prisma, syncService };
   };
 
   const prPayload = (action = 'opened', fullName: string | null = 'acme/app') => ({
@@ -141,9 +144,12 @@ describe('GithubWebhookService', () => {
       expect(r.queued).toBe(true);
     });
 
-    it('rejects invalid JSON bodies (signed)', async () => {
+    it('rejects invalid JSON bodies (signed) with 400 and does not record the delivery', async () => {
       const s = setup();
-      await expect(call(s, Buffer.from('{not json'))).rejects.toThrow(/Invalid JSON/);
+      const p = call(s, Buffer.from('{not json'));
+      await expect(p).rejects.toBeInstanceOf(BadRequestException);
+      await expect(p).rejects.toThrow(/Invalid JSON/);
+      expect(s.prisma.githubWebhookDelivery.create).not.toHaveBeenCalled();
     });
 
     it('ignores non-sync actions', async () => {
@@ -187,17 +193,68 @@ describe('GithubWebhookService', () => {
       },
     );
 
-    it('reports queuesDisabled when DISABLE_QUEUES=true', async () => {
+    it('runs sync inline (no enqueue) when DISABLE_QUEUES=true', async () => {
       const s = setup({ GITHUB_WEBHOOK_SECRET: SECRET, DISABLE_QUEUES: 'true' });
       const r = await call(s, prPayload());
       expect(r).toEqual({ ok: true, queued: false, queuesDisabled: true, projectIds: 2 });
+      expect(s.queue.enqueueSyncProject).not.toHaveBeenCalled();
+      expect(s.syncService.syncPullRequests).toHaveBeenCalledWith('p1');
+      expect(s.syncService.syncPullRequests).toHaveBeenCalledWith('p2');
+      expect(s.prisma.githubWebhookDelivery.create).toHaveBeenCalledTimes(1);
     });
 
-    it('does not record delivery if enqueue fails (so GitHub can redeliver)', async () => {
+    it('releases the delivery if the inline sync fails', async () => {
+      const s = setup({ GITHUB_WEBHOOK_SECRET: SECRET, DISABLE_QUEUES: 'true' });
+      s.syncService.syncPullRequests.mockRejectedValue(new Error('gh down'));
+      await expect(call(s, prPayload())).rejects.toThrow('gh down');
+      expect(s.prisma.githubWebhookDelivery.delete).toHaveBeenCalledWith({
+        where: { deliveryId: 'd1' },
+      });
+    });
+
+    it('records the delivery BEFORE enqueueing', async () => {
+      const s = setup();
+      const order: string[] = [];
+      s.prisma.githubWebhookDelivery.create.mockImplementation(async () => {
+        order.push('create');
+      });
+      s.queue.enqueueSyncProject.mockImplementation(async () => {
+        order.push('enqueue');
+      });
+      await call(s, prPayload());
+      expect(order).toEqual(['create', 'enqueue', 'enqueue']);
+    });
+
+    it('deletes the delivery row if enqueue fails (so GitHub can redeliver)', async () => {
       const s = setup();
       s.queue.enqueueSyncProject.mockRejectedValue(new Error('redis down'));
       await expect(call(s, prPayload())).rejects.toThrow('redis down');
-      expect(s.prisma.githubWebhookDelivery.create).not.toHaveBeenCalled();
+      expect(s.prisma.githubWebhookDelivery.delete).toHaveBeenCalledWith({
+        where: { deliveryId: 'd1' },
+      });
+    });
+
+    it('still rethrows the original error if releasing the delivery fails', async () => {
+      const s = setup();
+      s.queue.enqueueSyncProject.mockRejectedValue(new Error('redis down'));
+      s.prisma.githubWebhookDelivery.delete.mockRejectedValue(new Error('db down'));
+      await expect(call(s, prPayload())).rejects.toThrow('redis down');
+    });
+
+    it('treats a unique-constraint race on claim as duplicate without enqueueing', async () => {
+      const s = setup();
+      s.prisma.githubWebhookDelivery.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }),
+      );
+      expect(await call(s, prPayload())).toEqual({ ok: true, duplicate: true });
+      expect(s.queue.enqueueSyncProject).not.toHaveBeenCalled();
+    });
+
+    it('rethrows non-unique errors when claiming', async () => {
+      const s = setup();
+      s.prisma.githubWebhookDelivery.create.mockRejectedValue(new Error('db'));
+      await expect(call(s, prPayload())).rejects.toThrow('db');
+      expect(s.queue.enqueueSyncProject).not.toHaveBeenCalled();
     });
   });
 

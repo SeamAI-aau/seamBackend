@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -13,6 +14,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { IProjectRepository } from '../../project/types/project.repository';
 import { PROJECT_REPOSITORY } from '../../project/types/project.tokens';
 import { GithubSyncQueue } from './queue/github-sync.queue';
+import { GithubSyncService } from './github-sync.service';
 
 const PR_SYNC_ACTIONS = new Set([
   'opened',
@@ -61,6 +63,7 @@ export class GithubWebhookService {
     private readonly githubSyncQueue: GithubSyncQueue,
     @Inject(PROJECT_REPOSITORY)
     private readonly projectRepo: IProjectRepository,
+    private readonly githubSyncService: GithubSyncService,
   ) {}
 
   private getSecretOrThrow(): string {
@@ -138,7 +141,7 @@ export class GithubWebhookService {
     try {
       payload = JSON.parse(params.rawBody.toString('utf8')) as typeof payload;
     } catch {
-      throw new UnauthorizedException('Invalid JSON webhook body');
+      throw new BadRequestException('Invalid JSON webhook body');
     }
 
     const action = payload.action ?? '';
@@ -161,21 +164,30 @@ export class GithubWebhookService {
     }
 
     const queuesDisabled = this.config.get<string>('DISABLE_QUEUES') === 'true';
-    if (queuesDisabled) {
-      this.logger.error(
-        `DISABLE_QUEUES=true — GitHub webhook delivery=${deliveryId} repo=${fullName} will NOT sync. ` +
-          'Enable BullMQ/Redis or run manual sync.',
-      );
+
+    // Claim the delivery before doing any work so concurrent redeliveries cannot double-process.
+    if (!(await this.claimDelivery(deliveryId))) {
+      this.logger.debug(`GitHub webhook duplicate delivery id=${deliveryId}`);
+      return { ok: true, duplicate: true };
     }
 
-    for (const projectId of projectIds) {
-      await this.githubSyncQueue.enqueueSyncProject(projectId);
+    try {
+      for (const projectId of projectIds) {
+        if (queuesDisabled) {
+          // No worker is running: sync inline so the delivery is not "handled" without any work.
+          await this.githubSyncService.syncPullRequests(projectId);
+        } else {
+          await this.githubSyncQueue.enqueueSyncProject(projectId);
+        }
+      }
+    } catch (err) {
+      // Release the claim so GitHub's redelivery (same delivery id) can retry.
+      await this.releaseDelivery(deliveryId);
+      throw err;
     }
-
-    await this.recordDelivery(deliveryId);
 
     this.logger.log(
-      `GitHub webhook enqueued PR sync delivery=${deliveryId} repo=${fullName} projects=${projectIds.length} action=${action}`,
+      `GitHub webhook ${queuesDisabled ? 'synced inline' : 'enqueued PR sync'} delivery=${deliveryId} repo=${fullName} projects=${projectIds.length} action=${action}`,
     );
 
     return {
@@ -184,6 +196,27 @@ export class GithubWebhookService {
       queuesDisabled,
       projectIds: projectIds.length,
     };
+  }
+
+  /** Returns false when the delivery id was already recorded (unique violation). */
+  private async claimDelivery(deliveryId: string): Promise<boolean> {
+    try {
+      await this.prisma.githubWebhookDelivery.create({ data: { deliveryId } });
+      return true;
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  private async releaseDelivery(deliveryId: string): Promise<void> {
+    try {
+      await this.prisma.githubWebhookDelivery.delete({ where: { deliveryId } });
+    } catch (e) {
+      this.logger.warn(`Failed to release GitHub webhook delivery id=${deliveryId}: ${String(e)}`);
+    }
   }
 
   private async recordDelivery(deliveryId: string): Promise<void> {

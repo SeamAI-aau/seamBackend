@@ -68,16 +68,15 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
         const authToken = (socket.handshake.auth as { token?: string } | undefined)?.token;
         const header = socket.handshake.headers?.authorization;
         const cookieHeader = socket.handshake.headers?.cookie;
+        // Try sources in order; fall through when one is absent/unusable.
         let token: string | null = null;
-        if (authToken?.trim()) token = authToken.trim();
-        else if (typeof header === 'string') {
+        if (typeof authToken === 'string' && authToken.trim()) token = authToken.trim();
+        if (!token && typeof header === 'string') {
           const match = header.match(/^Bearer\s+(.+)$/i);
-          if (match?.[1]) token = match[1].trim();
+          if (match?.[1]?.trim()) token = match[1].trim();
         }
         // Fallback: allow cookie-based auth (HTTP-only accessToken cookie)
-        else {
-          token = getCookie(cookieHeader, 'accessToken');
-        }
+        if (!token) token = getCookie(cookieHeader, 'accessToken');
         if (!token) return next(unauthorized());
         const payload = this.jwt.verify<SocketJwtPayload>(token);
         const userId = payload?.sub;

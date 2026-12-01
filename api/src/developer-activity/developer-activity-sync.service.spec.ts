@@ -87,7 +87,8 @@ describe('DeveloperActivitySyncService', () => {
         { user: { id: 'u2', githubUsername: 'Dev2', githubAccount: null } },
         { user: null },
         { user: { id: 'u3', githubUsername: null, githubAccount: null } },
-        { user: { id: 'u4', githubUsername: null, githubAccount: { username: 'dev4' } } },
+        { user: { id: 'u4', email: 'U4@Example.com', githubUsername: null, githubAccount: { username: 'dev4' } } },
+        { user: { id: 'a:b', email: 'colon@example.com', githubUsername: null, githubAccount: null } },
       ]);
       s.projectRepo.findById.mockResolvedValue({
         ownerId: 'owner',
@@ -97,8 +98,12 @@ describe('DeveloperActivitySyncService', () => {
         { author: { login: 'dev2' }, commit: { author: { date: '2024-05-01T10:00:00Z', email: 'e' }, committer: { date: 'x' } } },
         { author: { login: 'DEV2' }, commit: { author: { date: '2024-05-01T12:00:00Z', email: 'e' }, committer: { date: 'x' } } },
         { author: { login: 'ownerlogin' }, commit: { author: { date: '2024-05-02T12:00:00Z', email: 'e' }, committer: { date: 'x' } } },
-        // falls back to email, committer date
-        { author: null, commit: { author: { email: 'dev4' }, committer: { date: '2024-05-03T01:00:00Z' } } },
+        // no login: matched by member email (case-insensitive), committer date
+        { author: null, commit: { author: { email: 'u4@example.com' }, committer: { date: '2024-05-03T01:00:00Z' } } },
+        // an email equal to another member's *login* must NOT match as a login
+        { author: null, commit: { author: { email: 'dev2' }, committer: { date: '2024-05-03T01:00:00Z' } } },
+        // user id containing ':' must survive aggregation intact
+        { author: null, commit: { author: { email: 'colon@example.com', date: '2024-05-04T10:00:00Z' }, committer: { date: 'x' } } },
         // unmapped
         { author: { login: 'stranger' }, commit: { author: { date: '2024-05-03T00:00:00Z', email: 'e' }, committer: { date: 'x' } } },
         // no login or email
@@ -112,7 +117,7 @@ describe('DeveloperActivitySyncService', () => {
 
       const res = await s.svc.syncGitHubActivity('p', 'owner');
 
-      expect(res).toEqual({ commits: 3, prs: 2 });
+      expect(res).toEqual({ commits: 4, prs: 2 });
       expect(s.githubService.getValidAccessToken).toHaveBeenCalledWith('owner');
       expect(getCommits).toHaveBeenCalledWith('acme', 'app', {
         since: expect.any(String),
@@ -129,10 +134,14 @@ describe('DeveloperActivitySyncService', () => {
         }),
       );
       expect(calls.filter((c) => c.type === 'commit_count').map((c) => c.userId).sort()).toEqual([
+        'a:b',
         'owner',
         'u2',
         'u4',
       ]);
+      expect(calls).toContainEqual(
+        expect.objectContaining({ userId: 'a:b', externalId: 'commit_agg:p:a:b:2024-05-04' }),
+      );
       expect(calls).toContainEqual(
         expect.objectContaining({
           type: 'pr_opened',
