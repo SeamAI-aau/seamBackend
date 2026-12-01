@@ -39,6 +39,17 @@ describe('JiraController', () => {
     expect(r2.redirect).toHaveBeenCalledWith('http://localhost:8080/oauth-success?provider=jira');
   });
 
+  it('callback redirects with error=oauth_failed when handleCallback rejects', async () => {
+    const s = setup({ JIRA_OAUTH_SUCCESS_REDIRECT_URL: 'http://ok?provider=jira' });
+    s.jira.handleCallback.mockRejectedValue(new Error('bad'));
+    const r = res();
+    await s.ctrl.callback('c', 's', r as never);
+    expect(r.redirect).toHaveBeenCalledTimes(1);
+    const url = new URL(r.redirect.mock.calls[0][0]);
+    expect(url.searchParams.get('error')).toBe('oauth_failed');
+    expect(url.searchParams.get('provider')).toBe('jira');
+  });
+
   it('status and disconnect', async () => {
     const s = setup();
     expect(await s.ctrl.getStatus(user)).toEqual({ connected: true });

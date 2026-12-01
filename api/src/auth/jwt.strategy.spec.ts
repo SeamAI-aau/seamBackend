@@ -24,6 +24,17 @@ describe('JwtStrategy', () => {
       await expect(strategy().validate(p as never)).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
+    it('rejects tokens carrying a purpose claim (e.g. OAuth state) or lacking sub', async () => {
+      const { strategy, repo } = build('secret-secret', { id: 'u', email: 'e' });
+      await expect(
+        strategy().validate({ sub: 'u', email: 'e', purpose: 'google_auth' } as never),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_TOKEN' } });
+      await expect(
+        strategy().validate({ email: 'e', purpose: 'google_auth' } as never),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_TOKEN' } });
+      expect(repo.findById).not.toHaveBeenCalled();
+    });
+
     it('rejects when user no longer exists', async () => {
       const { strategy, repo } = build('secret-secret', null);
       await expect(strategy().validate({ sub: 'u', email: 'e' } as never)).rejects.toMatchObject({

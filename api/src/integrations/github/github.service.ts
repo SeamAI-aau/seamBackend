@@ -2,6 +2,7 @@ import { Injectable, Inject } from '@nestjs/common';
 import axios, { type AxiosResponse } from 'axios';
 import { ConfigService } from '@nestjs/config';
 import { encrypt, decrypt } from '../../common/utils/encryption.util';
+import { signOAuthState, verifyOAuthState } from '../../common/utils/oauth-state.util';
 import type { IGithubRepository } from './github.repository';
 import { GITHUB_REPOSITORY } from './github.tokens';
 import type { GitHubTokenResponse, GitHubUser } from './types/github-api.types';
@@ -26,13 +27,20 @@ export class GithubService {
       client_id: clientId ?? '',
       redirect_uri: redirectUri ?? '',
       scope: GITHUB_SCOPES.join(' '),
-      state: userId,
+      state: signOAuthState(this.config.get<string>('JWT_SECRET'), {
+        userId,
+        purpose: 'github',
+      }),
     });
     return `${GITHUB_AUTH_URL}?${params.toString()}`;
   }
 
   async handleCallback(code: string, state: string): Promise<void> {
-    const userId = state;
+    const verified = verifyOAuthState(this.config.get<string>('JWT_SECRET'), state, 'github');
+    if (!verified) {
+      throw new Error('GitHub OAuth: invalid or expired state');
+    }
+    const userId = verified.userId;
     const clientId = this.config.get<string>('GITHUB_CLIENT_ID');
     const clientSecret = this.config.get<string>('GITHUB_CLIENT_SECRET');
     const redirectUri = this.config.get<string>('GITHUB_REDIRECT_URI');
@@ -65,10 +73,10 @@ export class GithubService {
     const login = userResponse.data?.login;
     const avatarUrl = userResponse.data?.avatar_url;
 
-    const secret = this.config.get<string>('TOKEN_ENCRYPTION_SECRET');
+    const secret = this.getEncryptionSecret();
     await this.githubRepo.upsertAccount(userId, {
-      accessToken: encrypt(access_token, secret || 'the secret'),
-      refreshToken: refresh_token ? encrypt(refresh_token, secret || 'the secret') : undefined,
+      accessToken: encrypt(access_token, secret),
+      refreshToken: refresh_token ? encrypt(refresh_token, secret) : undefined,
       username: login ?? undefined,
       avatarUrl: avatarUrl ?? undefined,
     });
@@ -138,7 +146,14 @@ export class GithubService {
   async getValidAccessToken(userId: string): Promise<string> {
     const account = await this.githubRepo.findAccountByUserId(userId);
     if (!account) throw new Error('GitHub not connected');
+    return decrypt(account.accessToken, this.getEncryptionSecret());
+  }
+
+  private getEncryptionSecret(): string {
     const secret = this.config.get<string>('TOKEN_ENCRYPTION_SECRET');
-    return decrypt(account.accessToken, secret || 'the secret');
+    if (!secret) {
+      throw new Error('TOKEN_ENCRYPTION_SECRET is not configured');
+    }
+    return secret;
   }
 }

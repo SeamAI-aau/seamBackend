@@ -16,6 +16,9 @@ type Bucket = { count: number; resetAt: number };
 @Injectable()
 export class AuthThrottleGuard implements CanActivate {
   private static readonly buckets = new Map<string, Bucket>();
+  private static readonly SWEEP_THRESHOLD = 1000;
+  private static readonly SWEEP_INTERVAL_MS = 60_000;
+  private static lastSweep = 0;
   private readonly maxRequests: number;
   private readonly windowMs: number;
 
@@ -28,6 +31,7 @@ export class AuthThrottleGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<Request>();
     const key = this.resolveKey(req);
     const now = Date.now();
+    this.sweepIfNeeded(now);
     const existing = AuthThrottleGuard.buckets.get(key);
 
     if (!existing || existing.resetAt <= now) {
@@ -46,11 +50,23 @@ export class AuthThrottleGuard implements CanActivate {
     return true;
   }
 
-  private resolveKey(req: Request): string {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string' && forwarded.length > 0) {
-      return forwarded.split(',')[0]?.trim() ?? 'unknown';
+  /** Opportunistically purges expired buckets so the map cannot grow without bound. */
+  private sweepIfNeeded(now: number): void {
+    const buckets = AuthThrottleGuard.buckets;
+    if (buckets.size < AuthThrottleGuard.SWEEP_THRESHOLD && now - AuthThrottleGuard.lastSweep < AuthThrottleGuard.SWEEP_INTERVAL_MS) {
+      return;
     }
-    return req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    AuthThrottleGuard.lastSweep = now;
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt <= now) buckets.delete(key);
+    }
+  }
+
+  /**
+   * Never trusts the client-supplied X-Forwarded-For header directly: `req.ip` is resolved by
+   * Express according to the app's `trust proxy` setting (see main.ts).
+   */
+  private resolveKey(req: Request): string {
+    return req.ip || req.socket?.remoteAddress || 'unknown';
   }
 }

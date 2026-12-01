@@ -6,6 +6,8 @@ import { MailService } from '../infrastracture/mail/mail.service';
 
 import { buildBrandedEmailHtml } from '../infrastracture/mail/email-template';
 
+import { escapeHtml } from '../common/utils/html-escape.util';
+
 
 
 @Injectable()
@@ -120,7 +122,7 @@ export class AuthMailService {
 
         body: 'Enter the following code in the app to verify your email address:',
 
-        rawHtmlInsert: `<div style="margin: 24px 0; text-align: center;"><span style="display: inline-block; font-size: 32px; font-weight: 700; letter-spacing: 6px; padding: 16px 32px; background: #f0f4fa; border-radius: 8px; color: #1a2233;">${code}</span></div><p style="margin: 0; font-size: 14px; color: #6b7280;">This code expires in 10 minutes.</p>`,
+        rawHtmlInsert: `<div style="margin: 24px 0; text-align: center;"><span style="display: inline-block; font-size: 32px; font-weight: 700; letter-spacing: 6px; padding: 16px 32px; background: #f0f4fa; border-radius: 8px; color: #1a2233;">${escapeHtml(code)}</span></div><p style="margin: 0; font-size: 14px; color: #6b7280;">This code expires in 10 minutes.</p>`,
 
         footerNote: 'If you did not create this account, ignore this email.',
 

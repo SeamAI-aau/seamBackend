@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { JiraService } from './jira.service';
 import { encrypt, decrypt } from '../../common/utils/encryption.util';
+import { signOAuthState, verifyOAuthState } from '../../common/utils/oauth-state.util';
 
 jest.mock('axios', () => ({
   __esModule: true,
@@ -9,6 +10,9 @@ jest.mock('axios', () => ({
 
 const mockedAxios = axios as unknown as { get: jest.Mock; post: jest.Mock };
 const SECRET = 'test-secret';
+const JWT = 'jwt-secret-for-tests';
+const stateFor = (userId: string, purpose: 'github' | 'jira' = 'jira', secret = JWT) =>
+  signOAuthState(secret, { userId, purpose });
 
 describe('JiraService', () => {
   const setup = (cfg: Record<string, string | undefined> = {}) => {
@@ -21,6 +25,7 @@ describe('JiraService', () => {
               JIRA_CLIENT_SECRET: 'csecret',
               JIRA_REDIRECT_URI: 'http://cb',
               TOKEN_ENCRYPTION_SECRET: SECRET,
+              JWT_SECRET: JWT,
             } as Record<string, string>)[k],
       ),
     };
@@ -41,7 +46,9 @@ describe('JiraService', () => {
       const { svc } = setup();
       const url = new URL(svc.getAuthorizationUrl('u1'));
       expect(url.origin + url.pathname).toBe('https://auth.atlassian.com/authorize');
-      expect(url.searchParams.get('state')).toBe('u1');
+      const state = url.searchParams.get('state')!;
+      expect(state).not.toBe('u1');
+      expect(verifyOAuthState(JWT, state, 'jira')?.userId).toBe('u1');
       expect(url.searchParams.get('client_id')).toBe('cid');
       expect(url.searchParams.get('scope')).toContain('offline_access');
     });
@@ -68,7 +75,7 @@ describe('JiraService', () => {
       const acct = { accessToken: 'ea', refreshToken: 'er', expiresAt: new Date(), cloudId: 'cloud1' };
       repo.findAccountByUserId.mockResolvedValue(acct);
 
-      await svc.handleCallback('code', 'u1');
+      await svc.handleCallback('code', stateFor('u1'));
 
       expect(mockedAxios.post.mock.calls[0][1]).toMatchObject({ grant_type: 'authorization_code', code: 'code' });
       const first = repo.upsertAccount.mock.calls[0];
@@ -79,23 +86,40 @@ describe('JiraService', () => {
       expect(repo.upsertAccount.mock.calls[1][1]).toMatchObject({ accountId: 'acc', displayName: 'D', emailAddress: 'e@x' });
     });
 
-    it('stores null siteUrl when absent/blank and falls back to default secret', async () => {
-      const { svc, repo } = setup({ TOKEN_ENCRYPTION_SECRET: undefined });
+    it('stores null siteUrl when absent/blank', async () => {
+      const { svc, repo } = setup();
       mockedAxios.post.mockResolvedValue(tokenRes);
       mockedAxios.get
         .mockResolvedValueOnce({ data: [{ id: 'c', url: '  ' }] })
         .mockRejectedValueOnce(new Error('myself fail'));
-      await svc.handleCallback('code', 'u1');
+      await svc.handleCallback('code', stateFor('u1'));
       const data = repo.upsertAccount.mock.calls[0][1];
       expect(data.siteUrl).toBeNull();
-      expect(decrypt(data.accessToken, 'this is a secret')).toBe('at');
+      expect(decrypt(data.accessToken, SECRET)).toBe('at');
+    });
+
+    it('rejects forged/raw/wrong-purpose/foreign-secret state before any network call', async () => {
+      const { svc, repo } = setup();
+      for (const state of ['u1', '', stateFor('u1', 'github'), stateFor('u1', 'jira', 'attacker')]) {
+        await expect(svc.handleCallback('c', state)).rejects.toThrow(/invalid or expired state/);
+      }
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(repo.upsertAccount).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when TOKEN_ENCRYPTION_SECRET is missing', async () => {
+      const { svc, repo } = setup({ TOKEN_ENCRYPTION_SECRET: undefined });
+      mockedAxios.post.mockResolvedValue(tokenRes);
+      mockedAxios.get.mockResolvedValueOnce({ data: [{ id: 'c', url: 'u' }] });
+      await expect(svc.handleCallback('c', stateFor('u'))).rejects.toThrow(/TOKEN_ENCRYPTION_SECRET/);
+      expect(repo.upsertAccount).not.toHaveBeenCalled();
     });
 
     it('throws when no cloud resource is returned', async () => {
       const { svc, repo } = setup();
       mockedAxios.post.mockResolvedValue(tokenRes);
       mockedAxios.get.mockResolvedValue({ data: [] });
-      await expect(svc.handleCallback('c', 'u')).rejects.toThrow('No Jira cloud resource returned');
+      await expect(svc.handleCallback('c', stateFor('u'))).rejects.toThrow('No Jira cloud resource returned');
       expect(repo.upsertAccount).not.toHaveBeenCalled();
     });
   });
@@ -174,12 +198,14 @@ describe('JiraService', () => {
       expect(res).toEqual({ items: [], startAt: 5, maxResults: 10, total: 99, isLast: false });
     });
 
-    it('clamps maxResults minimum to 1', async () => {
+    it('clamps negative maxResults to 1 and treats 0 as the default', async () => {
       const { svc, repo } = setup();
       repo.findAccountByUserId.mockResolvedValue(validAccount());
       mockedAxios.get.mockResolvedValue({ data: {} });
-      await svc.listAvailableProjects('u', { maxResults: 0, query: '   ' });
+      await svc.listAvailableProjects('u', { maxResults: -3, query: '   ' });
       expect(mockedAxios.get.mock.calls[0][0]).toContain('maxResults=1&');
+      await svc.listAvailableProjects('u', { maxResults: 0 });
+      expect(mockedAxios.get.mock.calls[1][0]).toContain('maxResults=50&');
     });
   });
 
@@ -240,6 +266,69 @@ describe('JiraService', () => {
       expect(decrypt(args[1], SECRET)).toBe('new');
       expect(decrypt(args[2], SECRET)).toBe('newrt');
       expect(args[3]).toBeInstanceOf(Date);
+    });
+
+    it('keeps the existing refresh token when the response omits one', async () => {
+      const { svc, repo } = setup();
+      const encRt = encrypt('oldrt', SECRET);
+      repo.findAccountByUserId.mockResolvedValue({
+        accessToken: 'x',
+        refreshToken: encRt,
+        expiresAt: new Date(Date.now() - 1000),
+        cloudId: 'cl',
+      });
+      mockedAxios.post.mockResolvedValue({ data: { access_token: 'n', expires_in: 10 } });
+      await svc.getValidAccessToken('u');
+      const args = repo.updateTokens.mock.calls[0];
+      expect(args[2]).toBe(encRt);
+      expect(decrypt(args[1], SECRET)).toBe('n');
+    });
+
+    it('persists and returns a changed cloudId when the refresh response includes one', async () => {
+      const { svc, repo } = setup();
+      repo.findAccountByUserId.mockResolvedValue({
+        accessToken: 'x',
+        refreshToken: encrypt('rt', SECRET),
+        expiresAt: new Date(Date.now() - 1000),
+        cloudId: 'old-cloud',
+      });
+      mockedAxios.post.mockResolvedValue({
+        data: { access_token: 'n', refresh_token: 'r2', expires_in: 10, cloud_id: ' new-cloud ' },
+      });
+      const res = await svc.getValidAccessToken('u');
+      expect(res.cloudId).toBe('new-cloud');
+      expect(repo.updateTokens).not.toHaveBeenCalled();
+      const [uid, data] = repo.upsertAccount.mock.calls[0];
+      expect(uid).toBe('u');
+      expect(data.cloudId).toBe('new-cloud');
+      expect(decrypt(data.refreshToken, SECRET)).toBe('r2');
+    });
+
+    it('uses updateTokens when the returned cloudId is unchanged', async () => {
+      const { svc, repo } = setup();
+      repo.findAccountByUserId.mockResolvedValue({
+        accessToken: 'x',
+        refreshToken: encrypt('rt', SECRET),
+        expiresAt: new Date(Date.now() - 1000),
+        cloudId: 'cl',
+      });
+      mockedAxios.post.mockResolvedValue({
+        data: { access_token: 'n', refresh_token: 'r2', expires_in: 10, cloud_id: 'cl' },
+      });
+      await svc.getValidAccessToken('u');
+      expect(repo.updateTokens).toHaveBeenCalled();
+      expect(repo.upsertAccount).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on refresh when TOKEN_ENCRYPTION_SECRET is missing', async () => {
+      const { svc, repo } = setup({ TOKEN_ENCRYPTION_SECRET: undefined });
+      repo.findAccountByUserId.mockResolvedValue({
+        accessToken: 'x',
+        refreshToken: 'y',
+        expiresAt: new Date(Date.now() + 3600_000),
+        cloudId: 'cl',
+      });
+      await expect(svc.getValidAccessToken('u')).rejects.toThrow(/TOKEN_ENCRYPTION_SECRET/);
     });
 
     it('refreshes when already expired and returns siteUrl', async () => {

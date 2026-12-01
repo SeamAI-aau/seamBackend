@@ -27,7 +27,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
-    if (!payload || !payload.sub || !payload.email) {
+    // Reject non-access tokens (e.g. OAuth state JWTs carry a `purpose` claim).
+    if (
+      !payload ||
+      !payload.sub ||
+      !payload.email ||
+      (payload as { purpose?: unknown }).purpose !== undefined
+    ) {
       throw new UnauthorizedException({
         code: 'INVALID_TOKEN',
         message: 'Invalid JWT payload',

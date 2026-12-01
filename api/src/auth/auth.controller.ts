@@ -20,6 +20,8 @@ import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { AuthThrottleGuard } from './guards/auth-throttle.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -37,8 +39,16 @@ import {
   ApiCookieAuth,
   ApiBody,
 } from '@nestjs/swagger';
-import { clearAuthCookies, setAuthCookies } from '../common/config/auth-cookie.config';
+import {
+  buildAuthCookieOptions,
+  clearAuthCookies,
+  setAuthCookies,
+} from '../common/config/auth-cookie.config';
 import { SkipEmailVerification } from '../common/decorators/skip-email-verification.decorator';
+
+/** Short-lived httpOnly cookie binding the Google OAuth state to the initiating browser. */
+export const GOOGLE_STATE_COOKIE = 'google_oauth_nonce';
+const GOOGLE_STATE_COOKIE_MAX_AGE_MS = 10 * 60 * 1000;
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -69,7 +79,14 @@ export class AuthController {
           ? Role.SCRUM_MASTER
           : undefined;
 
-    const url = await this.googleAuthService.getAuthorizationUrl(resolvedIntent, resolvedRole);
+    const { url, nonce } = await this.googleAuthService.getAuthorizationUrl(
+      resolvedIntent,
+      resolvedRole,
+    );
+    res.cookie(GOOGLE_STATE_COOKIE, nonce, {
+      ...buildAuthCookieOptions(),
+      maxAge: GOOGLE_STATE_COOKIE_MAX_AGE_MS,
+    });
     res.redirect(url);
   }
 
@@ -84,7 +101,12 @@ export class AuthController {
     @Query('state') state: string | undefined,
     @Query('error') error: string | undefined,
     @Res() res: Response,
+    @Req() req?: Request,
   ): Promise<void> {
+    const cookieNonce = req?.cookies?.[GOOGLE_STATE_COOKIE] as string | undefined;
+    // The nonce is single-use: always clear it once the callback is reached.
+    res.clearCookie(GOOGLE_STATE_COOKIE, buildAuthCookieOptions());
+
     if (error) {
       res.redirect(this.buildGoogleErrorRedirect(error));
       return;
@@ -92,7 +114,7 @@ export class AuthController {
 
     try {
       const { accessToken, refreshToken, accessExpiresMs, refreshExpiresMs, isNewUser } =
-        await this.googleAuthService.authenticateCallback(code ?? '', state ?? '');
+        await this.googleAuthService.authenticateCallback(code ?? '', state ?? '', cookieNonce);
 
       setAuthCookies(res, {
         accessToken,
@@ -313,7 +335,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const token = oldToken ?? req.cookies?.refreshToken;
+    const token = oldToken || req.cookies?.refreshToken;
     if (!token) {
       throw new BadRequestException({
         code: ErrorCode.VALIDATION_ERROR,
@@ -370,26 +392,14 @@ export class AuthController {
   @Post('verify-email')
   @ApiOperation({ summary: 'Verify email with a 6-digit code' })
   @UseGuards(new AuthThrottleGuard(10, 60_000))
-  verifyEmail(@Body() body: { email: string; code: string }) {
-    if (!body.email?.trim() || !body.code?.trim()) {
-      throw new BadRequestException({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Email and verification code are required',
-      });
-    }
+  verifyEmail(@Body() body: VerifyEmailDto) {
     return this.authService.verifyEmailWithCode(body.email, body.code);
   }
 
   @Post('resend-verification')
   @ApiOperation({ summary: 'Resend verification code to the given email' })
   @UseGuards(new AuthThrottleGuard(3, 60_000))
-  resendVerification(@Body() body: { email: string }) {
-    if (!body.email?.trim()) {
-      throw new BadRequestException({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Email is required',
-      });
-    }
+  resendVerification(@Body() body: ResendVerificationDto) {
     return this.authService.resendVerificationCode(body.email);
   }
 

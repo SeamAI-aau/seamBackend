@@ -34,6 +34,13 @@ describe('AuthMailService', () => {
       expect(arg.html).toContain('123456');
       expect(arg.html).toContain('http://localhost:8080/images/logo_landscape.png');
     });
+    it('HTML-escapes the code in the html body', async () => {
+      const s = setup({ APP_NAME: 'Seam' });
+      await s.svc.sendEmailVerificationCode('a@b.com', 'Ann', '<img src=x onerror=1>');
+      const arg = s.mail.send.mock.calls[0][0];
+      expect(arg.html).not.toContain('<img src=x onerror=1>');
+      expect(arg.html).toContain('&lt;img src=x onerror=1&gt;');
+    });
     it('uses plain greeting and default app name without name', async () => {
       const s = setup();
       await s.svc.sendEmailVerificationCode('a@b.com', '  ', '1');

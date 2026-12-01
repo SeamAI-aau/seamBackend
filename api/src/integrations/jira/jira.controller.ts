@@ -72,7 +72,7 @@ export class JiraController {
   })
   @ApiQuery({
     name: 'state',
-    description: 'State passed to connect (your user id).',
+    description: 'Signed, expiring state issued by the connect endpoint.',
     required: true,
   })
   @ApiResponse({
@@ -86,10 +86,17 @@ export class JiraController {
     @Query('state') state: string,
     @Res() res: Response,
   ): Promise<void> {
-    await this.jiraService.handleCallback(code ?? '', state ?? '');
     const redirectUrl =
       this.config.get<string>('JIRA_OAUTH_SUCCESS_REDIRECT_URL') ??
       'http://localhost:8080/oauth-success?provider=jira';
+    try {
+      await this.jiraService.handleCallback(code ?? '', state ?? '');
+    } catch {
+      const errorUrl = new URL(redirectUrl);
+      errorUrl.searchParams.set('error', 'oauth_failed');
+      res.redirect(errorUrl.toString());
+      return;
+    }
     res.redirect(redirectUrl);
   }
 

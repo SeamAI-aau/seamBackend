@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto';
 import { Role, type User } from '@prisma/client';
 import type { IAuthRepository } from './types/auth.repository';
 import type { IJwtService } from './types/jwt.service.interface';
+import { timingSafeSecretEqual } from '../common/utils/timing-safe-secret.util';
 import { AUTH_REPOSITORY, JWT_SERVICE } from './auth.tokens';
 import { ErrorCode } from '../common/errors/error-codes';
 import {
@@ -33,12 +34,20 @@ export class GoogleAuthService {
     private readonly logger: Logger,
   ) {}
 
-  async getAuthorizationUrl(intent: GoogleOAuthIntent, role?: Role): Promise<string> {
+  /**
+   * Builds the Google consent URL. The returned `nonce` is embedded in the signed state and
+   * must also be set by the caller as a short-lived httpOnly cookie to bind the flow to the browser.
+   */
+  async getAuthorizationUrl(
+    intent: GoogleOAuthIntent,
+    role?: Role,
+  ): Promise<{ url: string; nonce: string }> {
     this.assertGoogleConfigured();
 
     const clientId = this.config.get<string>('GOOGLE_CLIENT_ID')!;
     const redirectUri = this.config.get<string>('GOOGLE_REDIRECT_URI')!;
-    const state = await this.signState({ intent, role });
+    const nonce = randomBytes(16).toString('hex');
+    const state = await this.signState({ intent, role, nonce });
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -50,12 +59,13 @@ export class GoogleAuthService {
       prompt: 'select_account',
     });
 
-    return `${GOOGLE_AUTH_URL}?${params.toString()}`;
+    return { url: `${GOOGLE_AUTH_URL}?${params.toString()}`, nonce };
   }
 
   async authenticateCallback(
     code: string,
     state: string,
+    cookieNonce?: string,
   ): Promise<{
     accessToken: string;
     refreshToken: string;
@@ -72,7 +82,7 @@ export class GoogleAuthService {
       });
     }
 
-    const statePayload = await this.verifyState(state);
+    const statePayload = await this.verifyState(state, cookieNonce);
     const profile = await this.exchangeCodeAndFetchProfile(code.trim());
     const { user, isNewUser } = await this.findOrCreateUser(profile, statePayload);
 
@@ -105,7 +115,7 @@ export class GoogleAuthService {
       });
     }
 
-    if (profile.email_verified === false) {
+    if (profile.email_verified !== true) {
       throw new UnauthorizedException({
         code: ErrorCode.VALIDATION_ERROR,
         message: 'Your Google email must be verified before signing in.',
@@ -208,17 +218,24 @@ export class GoogleAuthService {
     return userResponse.data;
   }
 
-  private async signState(input: { intent: GoogleOAuthIntent; role?: Role }): Promise<string> {
+  private async signState(input: {
+    intent: GoogleOAuthIntent;
+    role?: Role;
+    nonce: string;
+  }): Promise<string> {
     const payload: GoogleOAuthStatePayload = {
       purpose: 'google_auth',
       intent: input.intent,
       ...(input.role ? { role: input.role } : {}),
-      nonce: randomBytes(16).toString('hex'),
+      nonce: input.nonce,
     };
     return this.jwtService.sign(payload as unknown as JwtPayload, { expiresIn: '10m' });
   }
 
-  private async verifyState(state: string): Promise<GoogleOAuthStatePayload> {
+  private async verifyState(
+    state: string,
+    cookieNonce?: string,
+  ): Promise<GoogleOAuthStatePayload> {
     if (!state?.trim()) {
       throw new UnauthorizedException({
         code: ErrorCode.VALIDATION_ERROR,
@@ -230,6 +247,15 @@ export class GoogleAuthService {
       const payload = await this.jwtService.verify<GoogleOAuthStatePayload>(state);
       if (payload.purpose !== 'google_auth') {
         throw new Error('invalid purpose');
+      }
+      if (payload.intent !== 'login' && payload.intent !== 'signup') {
+        throw new Error('invalid intent');
+      }
+      if (
+        typeof payload.nonce !== 'string' ||
+        !timingSafeSecretEqual(cookieNonce, payload.nonce)
+      ) {
+        throw new Error('state nonce does not match browser session');
       }
       return payload;
     } catch {

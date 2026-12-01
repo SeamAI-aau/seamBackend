@@ -15,6 +15,8 @@ import { RegisterDto } from './register.dto';
 import { ForgotPasswordDto } from './forgot-password.dto';
 import { ResetPasswordDto } from './reset-password.dto';
 import { ChangePasswordDto } from './change-password.dto';
+import { VerifyEmailDto } from './verify-email.dto';
+import { ResendVerificationDto } from './resend-verification.dto';
 
 const PW = 'Passw0rdX';
 const TOKEN = 'a'.repeat(32);
@@ -101,6 +103,38 @@ describe('auth DTOs', () => {
       [{ currentPassword: 'old', newPassword: PW, q: 1 }, false],
     ])('%j -> valid=%s', async (p, ok) => {
       expect((await check(ChangePasswordDto, p)).props.length === 0).toBe(ok);
+    });
+  });
+
+  describe('VerifyEmailDto', () => {
+    it('trims and lowercases email and trims code', async () => {
+      const r = await check(VerifyEmailDto, { email: '  A@B.Co ', code: ' 123456 ' });
+      expect(r.props).toEqual([]);
+      expect(r.obj).toMatchObject({ email: 'a@b.co', code: '123456' });
+    });
+    it.each([
+      [{ email: 'a@b.co', code: '12345' }, 'code'],
+      [{ email: 'a@b.co', code: '1234567' }, 'code'],
+      [{ email: 'a@b.co', code: 'abcdef' }, 'code'],
+      [{ email: 'a@b.co', code: 123456 }, 'code'],
+      [{ email: 'a@b.co' }, 'code'],
+      [{ code: '123456' }, 'email'],
+      [{ email: 'nope', code: '123456' }, 'email'],
+      [{ email: `${'a'.repeat(250)}@b.co`, code: '123456' }, 'email'],
+      [{ email: 'a@b.co', code: '123456', extra: 1 }, 'extra'],
+    ])('rejects %j (%s)', async (p, prop) => {
+      expect((await check(VerifyEmailDto, p)).props).toContain(prop);
+    });
+  });
+
+  describe('ResendVerificationDto', () => {
+    it('normalises and accepts a valid email', async () => {
+      const r = await check(ResendVerificationDto, { email: ' X@Y.Com ' });
+      expect(r.props).toEqual([]);
+      expect(r.obj.email).toBe('x@y.com');
+    });
+    it.each([[{}], [{ email: 'bad' }], [{ email: 5 }], [{ email: 'a@b.co', extra: 1 }]])('rejects %j', async (p) => {
+      expect((await check(ResendVerificationDto, p)).props.length).toBeGreaterThan(0);
     });
   });
 });

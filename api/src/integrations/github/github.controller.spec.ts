@@ -50,12 +50,15 @@ describe('GithubController', () => {
     expect(r2.redirect).toHaveBeenCalledWith('http://localhost:8080/oauth-success?provider=github');
   });
 
-  it('callback propagates handleCallback errors without redirecting', async () => {
-    const s = setup();
+  it('callback redirects to the success URL with error=oauth_failed when handleCallback rejects', async () => {
+    const s = setup({ GITHUB_OAUTH_SUCCESS_REDIRECT_URL: 'http://ok?provider=github' });
     s.github.handleCallback.mockRejectedValue(new Error('bad'));
     const r = res();
-    await expect(s.ctrl.callback('c', 's', r as never)).rejects.toThrow('bad');
-    expect(r.redirect).not.toHaveBeenCalled();
+    await s.ctrl.callback('c', 's', r as never);
+    expect(r.redirect).toHaveBeenCalledTimes(1);
+    const url = new URL(r.redirect.mock.calls[0][0]);
+    expect(url.searchParams.get('error')).toBe('oauth_failed');
+    expect(url.searchParams.get('provider')).toBe('github');
   });
 
   it('status, webhook setup, disconnect', async () => {

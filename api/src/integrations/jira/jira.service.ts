@@ -2,6 +2,7 @@ import { Injectable, Inject } from '@nestjs/common';
 import axios, { type AxiosResponse } from 'axios';
 import { ConfigService } from '@nestjs/config';
 import { encrypt, decrypt } from '../../common/utils/encryption.util';
+import { signOAuthState, verifyOAuthState } from '../../common/utils/oauth-state.util';
 import type { IJiraRepository } from './jira.repository';
 import { JIRA_REPOSITORY } from './jira.tokens';
 import type { AtlassianTokenResponse, AtlassianResource } from './types/jira-api.types';
@@ -39,7 +40,10 @@ export class JiraService {
       client_id: clientId,
       scope: scopes,
       redirect_uri: redirectUri,
-      state: userId,
+      state: signOAuthState(this.config.get<string>('JWT_SECRET'), {
+        userId,
+        purpose: 'jira',
+      }),
       response_type: 'code',
       prompt: 'consent',
     });
@@ -51,7 +55,11 @@ export class JiraService {
    * Handle OAuth callback: exchange code for tokens, fetch cloud ID, persist account.
    */
   async handleCallback(code: string, state: string): Promise<void> {
-    const userId = state;
+    const verified = verifyOAuthState(this.config.get<string>('JWT_SECRET'), state, 'jira');
+    if (!verified) {
+      throw new Error('Jira OAuth: invalid or expired state');
+    }
+    const userId = verified.userId;
     const clientId = this.config.get<string>('JIRA_CLIENT_ID');
     const clientSecret = this.config.get<string>('JIRA_CLIENT_SECRET');
     const redirectUri = this.config.get<string>('JIRA_REDIRECT_URI');
@@ -80,7 +88,7 @@ export class JiraService {
       throw new Error('No Jira cloud resource returned');
     }
 
-    const secret = this.config.get<string>('TOKEN_ENCRYPTION_SECRET') || 'this is a secret';
+    const secret = this.getEncryptionSecret();
     const encryptedAccess = encrypt(access_token, secret);
     await this.jiraRepo.upsertAccount(userId, {
       accessToken: encryptedAccess,
@@ -137,6 +145,14 @@ export class JiraService {
     }
   }
 
+  private getEncryptionSecret(): string {
+    const secret = this.config.get<string>('TOKEN_ENCRYPTION_SECRET');
+    if (!secret) {
+      throw new Error('TOKEN_ENCRYPTION_SECRET is not configured');
+    }
+    return secret;
+  }
+
   getApiBaseUrl(cloudId: string): string {
     return `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3`;
   }
@@ -150,7 +166,7 @@ export class JiraService {
     options?: { query?: string; maxResults?: number; startAt?: number },
   ): Promise<JiraAvailableProjectsResult> {
     const { accessToken, cloudId } = await this.getValidAccessToken(userId);
-    const maxResults = Math.min(Math.max(options?.maxResults ?? 50, 1), 100);
+    const maxResults = Math.min(Math.max(options?.maxResults || 50, 1), 100);
     const startAt = Math.max(options?.startAt ?? 0, 0);
 
     const params = new URLSearchParams({
@@ -219,7 +235,7 @@ export class JiraService {
       throw new Error('Jira not connected');
     }
 
-    const secret = this.config.get<string>('TOKEN_ENCRYPTION_SECRET') || 'this is a secret';
+    const secret = this.getEncryptionSecret();
     const now = Date.now();
     const expiresAt = account.expiresAt.getTime();
 
@@ -231,10 +247,15 @@ export class JiraService {
       };
     }
 
-    const refreshed = await this.refreshTokens(userId, account.refreshToken, secret);
+    const refreshed = await this.refreshTokens(
+      userId,
+      account.refreshToken,
+      secret,
+      account.cloudId,
+    );
     return {
       accessToken: refreshed.accessToken,
-      cloudId: account.cloudId,
+      cloudId: refreshed.cloudId ?? account.cloudId,
       siteUrl: (account as unknown as { siteUrl?: string | null }).siteUrl ?? undefined,
     };
   }
@@ -243,7 +264,8 @@ export class JiraService {
     userId: string,
     encryptedRefreshToken: string,
     secret: string,
-  ): Promise<{ accessToken: string }> {
+    currentCloudId?: string,
+  ): Promise<{ accessToken: string; cloudId?: string }> {
     const refreshToken = decrypt(encryptedRefreshToken, secret);
     const clientId = this.config.get<string>('JIRA_CLIENT_ID');
     const clientSecret = this.config.get<string>('JIRA_CLIENT_SECRET');
@@ -259,15 +281,34 @@ export class JiraService {
       { headers: { 'Content-Type': 'application/json' } },
     );
 
-    const { access_token, refresh_token: newRefreshToken, expires_in } = tokenResponse.data;
+    const {
+      access_token,
+      refresh_token: newRefreshToken,
+      expires_in,
+      cloud_id: newCloudId,
+    } = tokenResponse.data as AtlassianTokenResponse & { cloud_id?: string };
 
-    await this.jiraRepo.updateTokens(
-      userId,
-      encrypt(access_token, secret),
-      encrypt(newRefreshToken, secret),
-      new Date(Date.now() + expires_in * 1000),
-    );
+    // Atlassian may omit refresh_token on rotation-less refreshes: keep the existing one.
+    const encryptedRefresh = newRefreshToken
+      ? encrypt(newRefreshToken, secret)
+      : encryptedRefreshToken;
 
-    return { accessToken: access_token };
+    const encryptedAccess = encrypt(access_token, secret);
+    const expiresAt = new Date(Date.now() + expires_in * 1000);
+    const cloudId =
+      typeof newCloudId === 'string' && newCloudId.trim() ? newCloudId.trim() : undefined;
+
+    if (cloudId && cloudId !== currentCloudId) {
+      await this.jiraRepo.upsertAccount(userId, {
+        accessToken: encryptedAccess,
+        refreshToken: encryptedRefresh,
+        expiresAt,
+        cloudId,
+      });
+    } else {
+      await this.jiraRepo.updateTokens(userId, encryptedAccess, encryptedRefresh, expiresAt);
+    }
+
+    return { accessToken: access_token, cloudId };
   }
 }

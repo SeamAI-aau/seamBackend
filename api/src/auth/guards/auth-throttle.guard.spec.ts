@@ -24,13 +24,14 @@ describe('AuthThrottleGuard', () => {
     jest.advanceTimersByTime(1001);
     expect(g.canActivate(c)).toBe(true);
   });
-  it('keys by first x-forwarded-for entry', () => {
+  it('ignores a spoofed x-forwarded-for header and keys by req.ip', () => {
     const g = new AuthThrottleGuard(1, 1000);
     const ip = uniq();
-    g.canActivate(ctx({ headers: { 'x-forwarded-for': `${ip}, 1.1.1.1` }, ip: 'a' }));
-    expect(() => g.canActivate(ctx({ headers: { 'x-forwarded-for': `${ip}, 2.2.2.2` }, ip: 'b' }))).toThrow(
-      HttpException,
-    );
+    g.canActivate(ctx({ headers: { 'x-forwarded-for': 'spoof-1' }, ip }));
+    // Rotating the header must not grant a fresh bucket.
+    expect(() => g.canActivate(ctx({ headers: { 'x-forwarded-for': 'spoof-2' }, ip }))).toThrow(HttpException);
+    // A different real ip is a different bucket regardless of the header.
+    expect(g.canActivate(ctx({ headers: { 'x-forwarded-for': 'spoof-1' }, ip: uniq() }))).toBe(true);
   });
   it('falls back to socket address, then unknown', () => {
     const g = new AuthThrottleGuard(1, 1000);
@@ -39,7 +40,18 @@ describe('AuthThrottleGuard', () => {
     expect(() => g.canActivate(ctx({ headers: {}, socket: { remoteAddress: addr } }))).toThrow(HttpException);
     const g2 = new AuthThrottleGuard(1, 1000);
     g2.canActivate(ctx({ headers: {}, socket: {} }));
-    expect(() => g2.canActivate(ctx({ headers: { 'x-forwarded-for': '' }, socket: {} }))).toThrow(HttpException);
+    expect(() => g2.canActivate(ctx({ headers: {}, socket: {} }))).toThrow(HttpException);
+    expect(() => g2.canActivate(ctx({ headers: {} }))).toThrow(HttpException);
+  });
+  it('purges expired buckets so the map cannot leak', () => {
+    const buckets = (AuthThrottleGuard as unknown as { buckets: Map<string, unknown> }).buckets;
+    const g = new AuthThrottleGuard(5, 1000);
+    const stale = uniq();
+    g.canActivate(ctx({ headers: {}, ip: stale }));
+    expect(buckets.has(stale)).toBe(true);
+    jest.advanceTimersByTime(61_000);
+    g.canActivate(ctx({ headers: {}, ip: uniq() }));
+    expect(buckets.has(stale)).toBe(false);
   });
   it('uses default limits', () => {
     const g = new AuthThrottleGuard();

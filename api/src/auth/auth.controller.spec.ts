@@ -18,7 +18,7 @@ describe('AuthController', () => {
       resetPassword: jest.fn().mockReturnValue('reset'),
       changePassword: jest.fn().mockReturnValue('changed'),
     };
-    const google = { getAuthorizationUrl: jest.fn().mockResolvedValue('https://google'), authenticateCallback: jest.fn() };
+    const google = { getAuthorizationUrl: jest.fn().mockResolvedValue({ url: 'https://google', nonce: 'nonce1' }), authenticateCallback: jest.fn() };
     const config = { get: jest.fn((k: string) => cfg[k]) };
     return { ctrl: new AuthController(auth as never, google as never, config as never), auth, google };
   };
@@ -37,6 +37,11 @@ describe('AuthController', () => {
       await s.ctrl.googleConnect(intent as never, role as never, r as never);
       expect(s.google.getAuthorizationUrl).toHaveBeenCalledWith(eIntent, eRole);
       expect(r.redirect).toHaveBeenCalledWith('https://google');
+      expect(r.cookie).toHaveBeenCalledWith(
+        'google_oauth_nonce',
+        'nonce1',
+        expect.objectContaining({ httpOnly: true, maxAge: 600_000, sameSite: expect.any(String) }),
+      );
     });
   });
 
@@ -64,8 +69,11 @@ describe('AuthController', () => {
       const s = setup({ GOOGLE_OAUTH_SUCCESS_REDIRECT_URL: 'http://ok/s' });
       s.google.authenticateCallback.mockResolvedValue({ ...tokens, isNewUser: true });
       const r = res();
-      await s.ctrl.googleCallback('c', 'st', undefined, r as never);
-      expect(s.google.authenticateCallback).toHaveBeenCalledWith('c', 'st');
+      await s.ctrl.googleCallback('c', 'st', undefined, r as never, {
+        cookies: { google_oauth_nonce: 'nonce1' },
+      } as never);
+      expect(r.clearCookie).toHaveBeenCalledWith('google_oauth_nonce', expect.objectContaining({ httpOnly: true }));
+      expect(s.google.authenticateCallback).toHaveBeenCalledWith('c', 'st', 'nonce1');
       const base = buildAuthCookieOptions();
       expect(r.cookie).toHaveBeenCalledWith('accessToken', 'at', { ...base, maxAge: 1000 });
       expect(r.cookie).toHaveBeenCalledWith('refreshToken', 'rt', { ...base, maxAge: 2000 });
@@ -77,7 +85,7 @@ describe('AuthController', () => {
       s.google.authenticateCallback.mockResolvedValue({ ...tokens, isNewUser: false });
       const r = res();
       await s.ctrl.googleCallback(undefined, undefined, undefined, r as never);
-      expect(s.google.authenticateCallback).toHaveBeenCalledWith('', '');
+      expect(s.google.authenticateCallback).toHaveBeenCalledWith('', '', undefined);
       expect(r.redirect).toHaveBeenCalledWith('http://localhost:8080/auth/google/success');
     });
 
@@ -124,6 +132,12 @@ describe('AuthController', () => {
       await s.ctrl.refresh(undefined as never, { cookies: { refreshToken: 'ck' } } as never, res() as never);
       expect(s.auth.refreshToken).toHaveBeenCalledWith('ck');
     });
+    it('falls back to cookie when body token is an empty string', async () => {
+      const s = setup();
+      s.auth.refreshToken.mockResolvedValue(tokens);
+      await s.ctrl.refresh('', { cookies: { refreshToken: 'ck' } } as never, res() as never);
+      expect(s.auth.refreshToken).toHaveBeenCalledWith('ck');
+    });
     it('throws when no token anywhere (including no cookies object)', async () => {
       const s = setup();
       await expect(s.ctrl.refresh(undefined as never, {} as never, res() as never)).rejects.toBeInstanceOf(BadRequestException);
@@ -154,13 +168,6 @@ describe('AuthController', () => {
       expect(s.ctrl.verifyEmail({ email: 'a@b.c', code: '123456' })).toBe('verified');
       expect(s.auth.verifyEmailWithCode).toHaveBeenCalledWith('a@b.c', '123456');
     });
-    it.each([
-      [{ email: ' ', code: '1' }],
-      [{ email: 'a', code: '' }],
-      [{} as never],
-    ])('rejects %j', (body) => {
-      expect(() => setup().ctrl.verifyEmail(body as never)).toThrow(BadRequestException);
-    });
   });
 
   describe('resendVerification', () => {
@@ -168,9 +175,6 @@ describe('AuthController', () => {
       const s = setup();
       expect(s.ctrl.resendVerification({ email: 'a@b.c' })).toBe('resent');
       expect(s.auth.resendVerificationCode).toHaveBeenCalledWith('a@b.c');
-    });
-    it('rejects blank email', () => {
-      expect(() => setup().ctrl.resendVerification({ email: '  ' })).toThrow(BadRequestException);
     });
   });
 

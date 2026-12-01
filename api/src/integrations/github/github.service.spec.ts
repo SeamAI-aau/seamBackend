@@ -2,6 +2,7 @@ import axios from 'axios';
 import { GithubService } from './github.service';
 import { GithubApiClient } from './github.client';
 import { encrypt, decrypt } from '../../common/utils/encryption.util';
+import { signOAuthState, verifyOAuthState } from '../../common/utils/oauth-state.util';
 import { createMockPrisma } from '../../prisma/testing/mock-prisma';
 
 jest.mock('axios');
@@ -17,6 +18,7 @@ describe('GithubService', () => {
       GITHUB_CLIENT_SECRET: 'csecret',
       GITHUB_REDIRECT_URI: 'http://localhost/cb',
       TOKEN_ENCRYPTION_SECRET: 'enc-secret',
+      JWT_SECRET: 'jwt-secret-for-tests',
       ...config,
     };
     const repo = {
@@ -30,17 +32,22 @@ describe('GithubService', () => {
     return { svc, repo, prisma };
   };
 
+  const stateFor = (userId: string, purpose: 'github' | 'jira' = 'github', secret = 'jwt-secret-for-tests') =>
+    signOAuthState(secret, { userId, purpose });
+
   beforeEach(() => jest.clearAllMocks());
 
   describe('getAuthorizationUrl', () => {
-    it('builds the authorize URL with state=userId', () => {
+    it('builds the authorize URL with a signed state bound to the user', () => {
       const { svc } = setup();
       const url = new URL(svc.getAuthorizationUrl('user-1'));
       expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize');
       expect(url.searchParams.get('client_id')).toBe('cid');
       expect(url.searchParams.get('redirect_uri')).toBe('http://localhost/cb');
       expect(url.searchParams.get('scope')).toBe('read:user repo');
-      expect(url.searchParams.get('state')).toBe('user-1');
+      const state = url.searchParams.get('state')!;
+      expect(state).not.toBe('user-1');
+      expect(verifyOAuthState('jwt-secret-for-tests', state, 'github')?.userId).toBe('user-1');
     });
 
     it('falls back to empty strings when config missing', () => {
@@ -59,7 +66,7 @@ describe('GithubService', () => {
       });
       mockedAxios.get.mockResolvedValue({ data: { login: 'octo', avatar_url: 'http://a' } });
 
-      await s.svc.handleCallback('code1', 'user-1');
+      await s.svc.handleCallback('code1', stateFor('user-1'));
 
       expect(mockedAxios.post).toHaveBeenCalledWith(
         'https://github.com/login/oauth/access_token',
@@ -79,26 +86,50 @@ describe('GithubService', () => {
       });
     });
 
-    it('handles missing refresh token, login and default secret', async () => {
-      const s = setup({ TOKEN_ENCRYPTION_SECRET: '' });
+    it('handles missing refresh token and login', async () => {
+      const s = setup();
       mockedAxios.post.mockResolvedValue({ data: { access_token: 'at' } });
       mockedAxios.get.mockResolvedValue({ data: {} });
 
-      await s.svc.handleCallback('c', 'u');
+      await s.svc.handleCallback('c', stateFor('u'));
 
       const data = s.repo.upsertAccount.mock.calls[0][1];
-      expect(decrypt(data.accessToken, 'the secret')).toBe('at');
+      expect(decrypt(data.accessToken, 'enc-secret')).toBe('at');
       expect(data.refreshToken).toBeUndefined();
       expect(data.username).toBeUndefined();
       expect(data.avatarUrl).toBeUndefined();
       expect(s.prisma.user.update).not.toHaveBeenCalled();
     });
 
+    it('rejects forged, raw, wrong-purpose, expired or foreign-secret state before any network call', async () => {
+      const s = setup();
+      const bad = [
+        'user-1',
+        '',
+        stateFor('u', 'jira'),
+        stateFor('u', 'github', 'attacker-secret'),
+        signOAuthState('jwt-secret-for-tests', { userId: 'u', purpose: 'github' }, { now: 0 }),
+      ];
+      for (const state of bad) {
+        await expect(s.svc.handleCallback('c', state)).rejects.toThrow(/invalid or expired state/);
+      }
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(s.repo.upsertAccount).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when TOKEN_ENCRYPTION_SECRET is missing', async () => {
+      const s = setup({ TOKEN_ENCRYPTION_SECRET: '' });
+      mockedAxios.post.mockResolvedValue({ data: { access_token: 'at' } });
+      mockedAxios.get.mockResolvedValue({ data: {} });
+      await expect(s.svc.handleCallback('c', stateFor('u'))).rejects.toThrow(/TOKEN_ENCRYPTION_SECRET/);
+      expect(s.repo.upsertAccount).not.toHaveBeenCalled();
+    });
+
     it('tolerates an undefined user response body', async () => {
       const s = setup();
       mockedAxios.post.mockResolvedValue({ data: { access_token: 'at' } });
       mockedAxios.get.mockResolvedValue({ data: undefined });
-      await s.svc.handleCallback('c', 'u');
+      await s.svc.handleCallback('c', stateFor('u'));
       expect(s.repo.upsertAccount).toHaveBeenCalled();
       expect(s.prisma.user.update).not.toHaveBeenCalled();
     });
@@ -106,14 +137,14 @@ describe('GithubService', () => {
     it('throws when no access token returned', async () => {
       const s = setup();
       mockedAxios.post.mockResolvedValue({ data: { error: 'bad_verification_code' } });
-      await expect(s.svc.handleCallback('c', 'u')).rejects.toThrow(/no access token/);
+      await expect(s.svc.handleCallback('c', stateFor('u'))).rejects.toThrow(/no access token/);
       expect(s.repo.upsertAccount).not.toHaveBeenCalled();
     });
 
     it('propagates token exchange errors', async () => {
       const s = setup();
       mockedAxios.post.mockRejectedValue(new Error('network'));
-      await expect(s.svc.handleCallback('c', 'u')).rejects.toThrow('network');
+      await expect(s.svc.handleCallback('c', stateFor('u'))).rejects.toThrow('network');
     });
   });
 
@@ -137,10 +168,10 @@ describe('GithubService', () => {
       expect(await s.svc.getValidAccessToken('u')).toBe('tok');
     });
 
-    it('uses default secret when none configured', async () => {
+    it('fails closed when TOKEN_ENCRYPTION_SECRET is missing', async () => {
       const s = setup({ TOKEN_ENCRYPTION_SECRET: '' });
       s.repo.findAccountByUserId.mockResolvedValue({ accessToken: encrypt('tok', 'the secret') });
-      expect(await s.svc.getValidAccessToken('u')).toBe('tok');
+      await expect(s.svc.getValidAccessToken('u')).rejects.toThrow(/TOKEN_ENCRYPTION_SECRET/);
     });
 
     it('throws when not connected', async () => {
